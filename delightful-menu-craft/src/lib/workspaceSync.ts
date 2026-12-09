@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { toast } from 'sonner';
-import { backend, type LockState, type WorkspaceMeta } from './backend';
+import { backend, type LockState, type SaveResult, type WorkspaceMeta } from './backend';
 import {
   useMenuStore,
   STORE_VERSION,
@@ -67,6 +67,25 @@ let activityAttached = false;
 let lastActivityAt = 0;
 let currentUid: string | null = null;
 
+// Unsaved-change tracking for the open project: every data change bumps
+// changeSeq; a successful save records the changeSeq it covered.
+let changeSeq = 0;
+let savedSeq = 0;
+const hasUnsavedChanges = () => changeSeq !== savedSeq;
+
+interface SaveAttempt {
+  id: string;
+  seq: number;
+  result: SaveResult | null; // null when the request itself failed
+  error?: string;
+}
+/** The save currently on the wire; saves for a project never overlap. */
+let saving: Promise<SaveAttempt> | null = null;
+/** Background save-and-release of a project that was just closed. */
+let leaving: Promise<void> = Promise.resolve();
+/** Bumped whenever a project is opened or closed, so late results can tell they're stale. */
+let openGeneration = 0;
+
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** Lock bookkeeping is best-effort: a failed call falls back, and the next tick retries. */
@@ -132,6 +151,7 @@ function startAutosave() {
   unsubscribe = useMenuStore.subscribe((state, prev) => {
     const changed = WORKSPACE_DATA_KEYS.some((k) => state[k] !== prev[k]);
     if (changed) {
+      changeSeq++;
       lastActivityAt = Date.now();
       scheduleSave();
     }
@@ -239,13 +259,21 @@ async function editorTick() {
       now_locked_by: lock.locked_by?.slice(0, 8) ?? null,
       now_email: lock.locked_by_email,
     });
-    becomeViewer(lock.locked_by_email);
-    toast.info(`${lock.locked_by_email ?? 'Someone'} took over editing.`);
+    loseLock(lock.locked_by_email);
     return;
   }
 
-  // Tab open but idle too long ("went home"): voluntarily hand the lock back.
-  if (Date.now() - lastActivityAt > IDLE_RELEASE_MS) {
+  // A save that failed (offline, server error) is retried once we can reach the
+  // server again. Conflicts wait for the user's Reload/Overwrite choice.
+  const { status } = useWorkspaceSession.getState();
+  if (hasUnsavedChanges() && !saveTimer && !saving && status !== 'conflict') {
+    await saveNow();
+    if (!useWorkspaceSession.getState().isEditor) return;
+  }
+
+  // Tab open but idle too long ("went home"): voluntarily hand the lock back —
+  // but never with changes still unsaved, or they could never be saved.
+  if (Date.now() - lastActivityAt > IDLE_RELEASE_MS && !hasUnsavedChanges()) {
     lockLog('editorTick:idle-release', { idleSec: Math.round((Date.now() - lastActivityAt) / 1000) });
     await releaseLock();
     becomeViewer();
@@ -312,20 +340,97 @@ function becomeViewer(lockedByEmail: string | null = null) {
   startLockPoll();
 }
 
+/**
+ * Someone else holds the lock now. Stop editing, and if there were changes the
+ * server never got, say so and show the saved version instead of leaving
+ * unsaved edits on screen that look real.
+ */
+function loseLock(holderEmail: string | null) {
+  const { currentId } = useWorkspaceSession.getState();
+  const discarded = hasUnsavedChanges();
+  becomeViewer(holderEmail);
+  const message = `${holderEmail ?? 'Someone'} took over editing.`;
+  if (!discarded) {
+    toast.info(message);
+    return;
+  }
+  toast.error(message, {
+    duration: Infinity,
+    description: 'Your latest changes could not be saved and were discarded.',
+  });
+  if (currentId) void showSavedVersion(currentId);
+}
+
+async function showSavedVersion(id: string) {
+  const generation = openGeneration;
+  const row = await quietly(backend.getWorkspace(id), null);
+  if (!row || generation !== openGeneration || useWorkspaceSession.getState().isEditor) return;
+  useMenuStore.getState().hydrateWorkspace(row.data, row.schema_version ?? STORE_VERSION);
+  changeSeq = savedSeq = 0;
+  setSession({ version: row.version });
+}
+
 function teardownLockTimers() {
   stopEditorTick();
   stopLockPoll();
   detachActivityListeners();
 }
 
-// Best-effort lock release if the tab is closed/navigated away. The ABANDONED_MS
-// staleness backstop covers the case where this doesn't complete in time.
-// (Deliberately NOT on visibilitychange — that fires on harmless tab switches.)
+/**
+ * Stop editing the open project: timers stop now; the returned promise saves
+ * anything unsaved and then releases the lock (in that order — the server
+ * refuses saves from someone who no longer holds it).
+ */
+function detach(): Promise<void> {
+  const { currentId: id, currentName: name, version, isEditor } = useWorkspaceSession.getState();
+  stopAutosave();
+  teardownLockTimers();
+  if (!id || version == null || !isEditor) return Promise.resolve();
+
+  const seq = changeSeq;
+  const data = hasUnsavedChanges() ? useMenuStore.getState().serializeWorkspace() : null;
+  const inFlight = saving;
+  const coveredBefore = savedSeq;
+
+  return (async () => {
+    let expected = version;
+    let covered = coveredBefore;
+    if (inFlight) {
+      const prior = await inFlight;
+      if (prior.result?.outcome === 'saved') {
+        expected = prior.result.version;
+        covered = prior.seq;
+      }
+    }
+    if (data && seq !== covered) {
+      const result = await quietly(backend.saveWorkspace(id, expected, data, STORE_VERSION), null);
+      lockLog('detach:save', { id, outcome: result?.outcome ?? 'failed' });
+      if (result?.outcome !== 'saved') {
+        toast.error(`Your last change to ${name ?? 'the project'} could not be saved.`);
+      }
+    }
+    await releaseLockFor(id);
+  })();
+}
+
 if (typeof window !== 'undefined') {
+  // Best-effort save and release when the tab is closed or navigated away. The
+  // browser may cut this off; the ABANDONED_MS staleness backstop covers the
+  // lock, and beforeunload below covers unsaved changes.
+  // (Deliberately NOT on visibilitychange — that fires on harmless tab switches.)
   window.addEventListener('pagehide', () => {
     const editing = useWorkspaceSession.getState().isEditor;
     lockLog('pagehide', { editing });
-    if (editing) void releaseLock();
+    if (editing) void saveNow().then(releaseLock);
+  });
+
+  // Ask before leaving while a change hasn't reached the server yet — the only
+  // case where closing the tab can lose work.
+  window.addEventListener('beforeunload', (event) => {
+    if (useWorkspaceSession.getState().isEditor && hasUnsavedChanges()) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
   });
 }
 
@@ -348,12 +453,16 @@ export async function renameWorkspace(id: string, name: string): Promise<void> {
 }
 
 export async function openWorkspace(id: string): Promise<void> {
-  // Switching to a different project while holding a lock: release the old one
-  // first so we don't appear to be editing two projects at once.
+  // A project closed a moment ago may still be saving; let it finish so its
+  // last change lands before we read anything.
+  await leaving;
+
+  // Switching to a different project while holding a lock: save and release the
+  // old one first so we don't appear to be editing two projects at once.
   const prev = useWorkspaceSession.getState();
   lockLog('openWorkspace', { target: id, prevId: prev.currentId, prevIsEditor: prev.isEditor });
   if (prev.currentId && prev.currentId !== id && prev.isEditor) {
-    await releaseLockFor(prev.currentId);
+    await detach();
   }
 
   teardownLockTimers();
@@ -363,7 +472,9 @@ export async function openWorkspace(id: string): Promise<void> {
   currentUid = (await backend.auth.getUser())?.id ?? null;
 
   // Hydrate the store BEFORE subscribing, so the load itself doesn't trigger a save.
+  openGeneration++;
   useMenuStore.getState().hydrateWorkspace(row.data, row.schema_version ?? STORE_VERSION);
+  changeSeq = savedSeq = 0;
   setSession({
     currentId: row.id,
     currentName: row.name,
@@ -448,6 +559,8 @@ export function rememberedWorkspaceId(): string | null {
 function clearSession(): void {
   teardownLockTimers();
   stopAutosave();
+  openGeneration++;
+  changeSeq = savedSeq = 0;
   useMenuStore.getState().setReadOnly(false);
   setSession({
     currentId: null,
@@ -461,46 +574,86 @@ function clearSession(): void {
   sessionStorage.removeItem(CURRENT_KEY);
 }
 
+/**
+ * Leave the project. The session clears immediately (callers navigate right
+ * after); any unsaved change is saved and the lock released in the background.
+ */
 export function closeWorkspace(): void {
   lockLog('closeWorkspace');
-  void releaseLock();
+  const done = detach();
   clearSession();
+  leaving = Promise.all([leaving, done]).then(() => undefined);
 }
 
 /**
- * Awaitable leave — releases the lock and waits for it before clearing session.
- * Use before sign-out, where the release UPDATE must complete while the JWT is
- * still valid.
+ * Awaitable leave — saves any unsaved change and releases the lock before
+ * resolving. Use before sign-out, where both must complete while the session
+ * is still valid.
  */
 export async function leaveWorkspace(): Promise<void> {
   lockLog('leaveWorkspace');
-  await releaseLock();
-  clearSession();
+  closeWorkspace();
+  await leaving;
 }
 
 export async function deleteWorkspace(id: string): Promise<void> {
   await backend.deleteWorkspace(id);
-  if (useWorkspaceSession.getState().currentId === id) closeWorkspace();
+  if (useWorkspaceSession.getState().currentId === id) clearSession();
 }
 
 export async function saveNow(): Promise<void> {
-  const { currentId, version, isEditor } = useWorkspaceSession.getState();
-  if (currentId == null || version == null || !isEditor) return;
+  while (saving) await saving;
+
+  const { currentId, version, isEditor, status: before } = useWorkspaceSession.getState();
+  if (currentId == null || version == null || !isEditor || !hasUnsavedChanges()) return;
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
 
   setSession({ status: 'saving' });
+  const generation = openGeneration;
+  const seq = changeSeq;
   const data = useMenuStore.getState().serializeWorkspace();
 
-  // Optimistic concurrency: only succeeds if the row is still at the version we loaded.
-  let saved: number | null;
-  try {
-    saved = await backend.saveWorkspace(currentId, version, data, STORE_VERSION);
-  } catch (e) {
+  // Optimistic concurrency + lock check: only succeeds if the row is still at
+  // the version we loaded and we still hold the lock.
+  const attempt = backend
+    .saveWorkspace(currentId, version, data, STORE_VERSION)
+    .then(
+      (result): SaveAttempt => ({ id: currentId, seq, result }),
+      (e): SaveAttempt => ({ id: currentId, seq, result: null, error: (e as Error).message }),
+    );
+  saving = attempt;
+  const { result, error } = await attempt.finally(() => {
+    saving = null;
+  });
+
+  // Closed or reopened meanwhile: detach() already took care of this save.
+  if (generation !== openGeneration) return;
+
+  if (!result) {
     setSession({ status: 'error' });
-    toast.error(`Save failed: ${(e as Error).message}`);
+    // One toast per outage; the editor tick keeps retrying quietly.
+    if (before !== 'error') {
+      toast.error(`Save failed: ${error}`, {
+        description: 'Your changes are kept here and will be saved once the connection is back.',
+      });
+    }
     return;
   }
 
-  if (saved === null) {
+  if (result.outcome === 'not_editor') {
+    // Someone else holds the lock (we were offline too long, or an admin took
+    // over). Our write was refused, so theirs stands.
+    lockLog('saveNow:not-editor', { id: currentId });
+    const lock = await fetchLockState(currentId);
+    if (generation !== openGeneration || !useWorkspaceSession.getState().isEditor) return;
+    loseLock(lock?.locked_by_email ?? null);
+    return;
+  }
+
+  if (result.outcome === 'conflict') {
     // Version moved underneath us — should be rare under the single-editor lock.
     setSession({ status: 'conflict' });
     toast.error('This project changed in another window.', {
@@ -512,7 +665,9 @@ export async function saveNow(): Promise<void> {
     return;
   }
 
-  setSession({ version: saved, status: 'saved' });
+  savedSeq = seq;
+  setSession({ version: result.version, status: hasUnsavedChanges() ? 'saving' : 'saved' });
+  if (before === 'error') toast.success('All changes saved.');
 }
 
 /** Discard the version guard and force the local state to win the conflict. */

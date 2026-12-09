@@ -313,28 +313,44 @@ begin
 end;
 $$;
 
--- Optimistic concurrency: writes only if the row is still at the version the
--- caller loaded. Returns the new version, or null when it moved underneath.
-create or replace function public.save_workspace(
+-- Writes only if the caller holds the edit lock AND the row is still at the
+-- version they loaded. outcome is 'saved' (with the new version), 'not_editor'
+-- (someone else holds the lock — e.g. took over while the caller's laptop
+-- slept) or 'conflict' (caller holds the lock but the version moved).
+drop function if exists public.save_workspace(uuid, uuid, bigint, jsonb, int);
+create function public.save_workspace(
   p_caller uuid, p_id uuid, p_expected_version bigint, p_data jsonb, p_schema_version int
 )
-returns bigint
+returns table (outcome text, version bigint)
 language plpgsql
 security definer
 set search_path = public, pg_temp
 as $$
+#variable_conflict use_column
 declare
   v_version bigint;
+  v_holder  uuid;
 begin
   perform public.app_act_as(p_caller);
-  update public.workspaces
+  update public.workspaces w
      set data = p_data,
          schema_version = p_schema_version,
          version = p_expected_version + 1,
          updated_by = p_caller
-   where id = p_id and version = p_expected_version
-  returning version into v_version;
-  return v_version;
+   where w.id = p_id and w.version = p_expected_version and w.locked_by = p_caller
+  returning w.version into v_version;
+
+  if v_version is not null then
+    return query select 'saved'::text, v_version;
+    return;
+  end if;
+
+  select w.locked_by into v_holder from public.workspaces w where w.id = p_id;
+  if v_holder is distinct from p_caller then
+    return query select 'not_editor'::text, null::bigint;
+  else
+    return query select 'conflict'::text, null::bigint;
+  end if;
 end;
 $$;
 

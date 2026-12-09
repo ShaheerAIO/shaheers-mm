@@ -82,10 +82,11 @@ export function pgBackend(db: PGlite, user: TestUser) {
     renameWorkspace: (id, name) => call('select rename_workspace($1, $2, $3)', [user.id, id, name]),
     deleteWorkspace: (id) => call('select delete_workspace($1, $2)', [user.id, id]),
     saveWorkspace: async (id, expected, data, schemaVersion) => {
-      const [r] = await rows<{ v: number | null }>('select save_workspace($1, $2, $3, $4, $5) as v', [
-        user.id, id, expected, data, schemaVersion,
-      ]);
-      return r.v;
+      const [r] = await rows<{ outcome: 'saved' | 'conflict' | 'not_editor'; version: number | null }>(
+        'select * from save_workspace($1, $2, $3, $4, $5)',
+        [user.id, id, expected, data, schemaVersion],
+      );
+      return r.outcome === 'saved' ? { outcome: 'saved', version: r.version as number } : { outcome: r.outcome };
     },
     getWorkspaceVersion: async (id) => (await rows<{ v: number }>('select get_workspace_version($1) as v', [id]))[0].v,
     getLockState: async (id) => (await rows<LockState>('select * from get_lock_state($1)', [id]))[0] ?? null,

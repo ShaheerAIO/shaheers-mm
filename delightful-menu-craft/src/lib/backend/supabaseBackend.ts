@@ -127,9 +127,17 @@ export const supabaseBackend: Backend = {
       .update({ data, schema_version: schemaVersion, version: expectedVersion + 1, updated_by: caller.id })
       .eq('id', id)
       .eq('version', expectedVersion)
+      .eq('locked_by', caller.id)
       .select('version');
     if (error) throw new Error(error.message);
-    return rows && rows.length > 0 ? (rows[0].version as number) : null;
+    if (rows && rows.length > 0) return { outcome: 'saved', version: rows[0].version as number };
+    const { data: lock, error: lockError } = await supabase
+      .from('workspaces')
+      .select('locked_by')
+      .eq('id', id)
+      .maybeSingle();
+    if (lockError) throw new Error(lockError.message);
+    return lock?.locked_by === caller.id ? { outcome: 'conflict' } : { outcome: 'not_editor' };
   },
 
   async getWorkspaceVersion(id) {

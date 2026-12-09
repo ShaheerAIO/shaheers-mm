@@ -150,12 +150,18 @@ test('save is version-guarded and audited; lock churn is not', async () => {
     'lock-only updates are not audited');
 
   const v = Number((await one('select get_workspace_version($1) as v', [WS2])).v);
-  const saved = await one('select save_workspace($1, $2, $3, $4, $5) as v',
-    [MEMBER, WS2, v, JSON.stringify({ menus: ['a'] }), 16]);
-  assert.equal(Number(saved.v), v + 1);
-  const stale = await one('select save_workspace($1, $2, $3, $4, $5) as v',
-    [MEMBER, WS2, v, JSON.stringify({ menus: ['b'] }), 16]);
-  assert.equal(stale.v, null, 'stale expected version is rejected');
+  const save = (who, expected, menus) =>
+    one('select * from save_workspace($1, $2, $3, $4, $5)', [who, WS2, expected, JSON.stringify({ menus }), 16]);
+
+  assert.equal((await save(MEMBER, v, ['x'])).outcome, 'not_editor', 'saving without the lock is refused');
+  await db.query('select claim_workspace_lock($1, $2)', [MEMBER, WS2]);
+  assert.equal((await save(ADMIN, v, ['x'])).outcome, 'not_editor', 'someone else holds the lock');
+
+  const saved = await save(MEMBER, v, ['a']);
+  assert.deepEqual([saved.outcome, Number(saved.version)], ['saved', v + 1]);
+  const stale = await save(MEMBER, v, ['b']);
+  assert.deepEqual([stale.outcome, stale.version], ['conflict', null], 'stale expected version is rejected');
+  await db.query('select release_workspace_lock($1, $2)', [MEMBER, WS2]);
 
   const row = (await all('select * from get_workspace($1)', [WS2]))[0];
   assert.deepEqual(row.data, { menus: ['a'] });

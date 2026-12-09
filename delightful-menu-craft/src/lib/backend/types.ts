@@ -37,6 +37,13 @@ export interface ProfileRow {
   created_at: string;
 }
 
+export type SaveResult =
+  | { outcome: 'saved'; version: number }
+  /** The caller holds the lock but the row moved past `expectedVersion`. */
+  | { outcome: 'conflict' }
+  /** Someone else holds the lock; nothing was written. */
+  | { outcome: 'not_editor' };
+
 export interface SignedUploadRequest {
   name: string;
   folder: string;
@@ -72,8 +79,8 @@ export interface Backend {
   createWorkspace(name: string, data: unknown, schemaVersion: number): Promise<WorkspaceMeta>;
   renameWorkspace(id: string, name: string): Promise<void>;
   deleteWorkspace(id: string): Promise<void>;
-  /** Writes only if the row is still at `expectedVersion`; null when it moved. */
-  saveWorkspace(id: string, expectedVersion: number, data: unknown, schemaVersion: number): Promise<number | null>;
+  /** Writes only if the caller holds the lock and the row is still at `expectedVersion`. */
+  saveWorkspace(id: string, expectedVersion: number, data: unknown, schemaVersion: number): Promise<SaveResult>;
   getWorkspaceVersion(id: string): Promise<number>;
 
   getLockState(id: string): Promise<LockState | null>;

@@ -21,7 +21,16 @@ Deliberate behaviour changes in the new schema: lock-only updates are no longer
 written to `audit_log` (heartbeats logged a row every 8s per open editor), lock
 staleness is judged by the database clock instead of the browser's, and the
 unconditional force-claim is admin-only (any signed-in user could make that
-write under Supabase's flat RLS).
+write under Supabase's flat RLS). Saves are refused unless the caller holds the
+edit lock, so an editor who lost the lock while offline can't overwrite the new
+editor's work when they reconnect; the Supabase backend applies the same rule
+client-side today.
+
+The lock's client-side behaviour is covered by `src/lib/__tests__/editLock.test.ts`
+(`npm test` in the app), which runs real browser-tab simulations against this
+schema in an in-process Postgres. One known gap remains and is marked as an
+expected failure there: the lock is per user, not per tab, so the same person
+can edit one project from two tabs at once.
 
 ## What the API has to do
 
@@ -37,7 +46,7 @@ then call one function. Map SQLSTATE `42501` → 403, `22023` → 400, `P0002` �
 | `createWorkspace` | `create_workspace(caller, name, data, schema_version)` |
 | `renameWorkspace` | `rename_workspace(caller, id, name)` |
 | `deleteWorkspace` | `delete_workspace(caller, id)` |
-| `saveWorkspace` | `save_workspace(caller, id, expected_version, data, schema_version)` — null = conflict |
+| `saveWorkspace` | `save_workspace(caller, id, expected_version, data, schema_version)` — returns `(outcome, version)`; outcome is `saved`, `conflict` (version moved) or `not_editor` (caller doesn't hold the lock) |
 | `getWorkspaceVersion` | `get_workspace_version(id)` |
 | `getLockState` | `get_lock_state(id)` |
 | `claimLock` | `claim_workspace_lock(caller, id, stale_after)` |

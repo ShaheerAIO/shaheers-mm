@@ -134,13 +134,43 @@ describe('handing over', () => {
     expect(await lockHolder(db, dinner)).toBe(users.alice.id);
   });
 
-  // Known gap: closing cancels the pending autosave instead of flushing it.
-  it.fails('an edit made right before closing the project is still saved', async () => {
+  it('an edit made right before closing the project is still saved', async () => {
     const alice = await tabOn(users.alice);
     alice.edit('Last-second change');
     alice.sync.closeWorkspace();
     await advance(5_000);
     expect(await savedMenuNames(db, wsId)).toContain('Last-second change');
+    expect(await lockHolder(db, wsId)).toBe(null);
+  });
+
+  it('an edit made right before switching projects is saved before the switch', async () => {
+    const dinner = await createWorkspace('Dinner');
+    const alice = await tabOn(users.alice);
+    alice.edit('Before switching');
+    await alice.sync.openWorkspace(dinner);
+    expect(await savedMenuNames(db, wsId)).toContain('Before switching');
+    expect(await lockHolder(db, wsId)).toBe(null);
+    expect(await lockHolder(db, dinner)).toBe(users.alice.id);
+  });
+
+  it('an edit made right before signing out is saved before the lock is released', async () => {
+    const alice = await tabOn(users.alice);
+    alice.edit('Before sign-out');
+    await alice.sync.leaveWorkspace();
+    expect(await savedMenuNames(db, wsId)).toContain('Before sign-out');
+    expect(await lockHolder(db, wsId)).toBe(null);
+  });
+
+  it('an edit made while a save is on the wire is saved too when closing', async () => {
+    const alice = await tabOn(users.alice);
+    alice.edit('First');
+    await advance(1_600); // debounce fires; save starts
+    alice.edit('Second');
+    alice.sync.closeWorkspace();
+    await advance(5_000);
+    const saved = await savedMenuNames(db, wsId);
+    expect(saved).toContain('First');
+    expect(saved).toContain('Second');
   });
 });
 
@@ -174,8 +204,7 @@ describe('the editor disappears (crash, sleep, network loss)', () => {
     expect(alice.lastToast()).toBe('bob@aioapp.com took over editing.');
   });
 
-  // Known gap: saves check the version, not who holds the lock.
-  it.fails("the old editor's late save cannot overwrite the new editor's work", async () => {
+  it("the old editor's late save cannot overwrite the new editor's work", async () => {
     const alice = await tabOn(users.alice);
     const bob = await tabOn(users.bob);
     alice.setOffline(true);
@@ -194,10 +223,14 @@ describe('the editor disappears (crash, sleep, network loss)', () => {
     const saved = await savedMenuNames(db, wsId);
     expect(saved).toContain('Bob edit');
     expect(saved).not.toContain('Stale edit from Alice');
+
+    // Alice is told, drops to viewer, and sees what's actually saved.
+    expect(alice.isEditor()).toBe(false);
+    expect(alice.lastToast()).toBe('bob@aioapp.com took over editing.');
+    expect(alice.menuNames()).not.toContain('Stale edit from Alice');
   });
 
-  // Known gap: a failed save is never retried; only a later edit saves again.
-  it.fails('a short network blip keeps the lock, and edits made during it are saved afterwards', async () => {
+  it('a short network blip keeps the lock, and edits made during it are saved afterwards', async () => {
     const alice = await tabOn(users.alice);
     alice.setOffline(true);
     alice.edit('Offline edit');
