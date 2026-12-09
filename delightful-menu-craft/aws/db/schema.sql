@@ -1,0 +1,562 @@
+-- =============================================================================
+-- Menu Manager — Postgres schema for AWS (RDS / Aurora PostgreSQL 15+)
+-- =============================================================================
+-- Successor to ../../supabase/schema.sql. Same tables and the same rules, with
+-- every Supabase-only piece replaced:
+--
+--   Supabase                         here
+--   -------------------------------  ---------------------------------------------
+--   auth.users                       public.users (ids carried over unchanged)
+--   auth.uid()                       explicit p_caller argument on every function
+--   RLS "any authenticated user"     the API authenticates; it may only EXECUTE
+--                                    the functions below (role menu_api)
+--   handle_new_user trigger          sign_in()
+--   restrict_signup_to_aio hook      sign_in()
+--   set-role / remove-user functions set_user_role() / remove_user()
+--   client-side conditional UPDATEs  claim_workspace_lock(), save_workspace(), ...
+--
+-- The API's job per request is: verify the identity-provider token, call
+-- sign_in(subject, email) to get the caller's user id (cacheable), then call
+-- exactly one function below with that id as p_caller. Authorization rules
+-- (admin-only, not-on-yourself) live here, so a bug in the API can't skip them.
+--
+-- Errors use SQLSTATE so the API can map them without parsing messages:
+--   42501 insufficient_privilege   → 403
+--   22023 invalid_parameter_value  → 400
+--   P0002 no_data_found            → 404
+--
+-- Safe to re-run: guarded with `if not exists` / `or replace`.
+-- =============================================================================
+
+-- Users ----------------------------------------------------------------------
+-- One row per person. `id` is the app's identity everywhere (created_by,
+-- locked_by, ...). Rows migrated from Supabase keep their auth.users id and
+-- start with idp_subject = null; sign_in() links them to the new identity
+-- provider by email on first login.
+create table if not exists public.users (
+  id          uuid primary key default gen_random_uuid(),
+  email       text not null,
+  idp_subject text unique,               -- Cognito `sub` / Entra `oid`
+  created_at  timestamptz not null default now()
+);
+create unique index if not exists users_email_key on public.users (lower(email));
+
+create table if not exists public.profiles (
+  id         uuid primary key references public.users(id) on delete cascade,
+  email      text,
+  role       text not null default 'member' check (role in ('admin', 'member')),
+  created_at timestamptz not null default now()
+);
+
+-- One JSON document per menu build -------------------------------------------
+create table if not exists public.workspaces (
+  id                uuid primary key default gen_random_uuid(),
+  name              text not null,
+  data              jsonb not null default '{}'::jsonb,
+  schema_version    int  not null default 15,
+  version           bigint not null default 1,
+  created_by        uuid references public.users(id) on delete set null,
+  updated_by        uuid references public.users(id) on delete set null,
+  created_at        timestamptz not null default now(),
+  updated_at        timestamptz not null default now(),
+  locked_by         uuid references public.users(id) on delete set null,
+  locked_by_email   text,
+  locked_at         timestamptz,
+  force_takeover_by uuid references public.users(id) on delete set null,
+  force_takeover_at timestamptz
+);
+
+-- Immutable audit trail -------------------------------------------------------
+create table if not exists public.audit_log (
+  id             bigint generated always as identity primary key,
+  workspace_id   uuid,
+  workspace_name text,
+  action         text not null,        -- 'create' | 'update' | 'delete'
+  version        bigint,
+  user_id        uuid,
+  user_email     text,
+  created_at     timestamptz not null default now()
+);
+create index if not exists audit_log_workspace_idx on public.audit_log (workspace_id);
+create index if not exists audit_log_created_at_idx on public.audit_log (created_at desc);
+
+-- =============================================================================
+-- Acting user
+-- =============================================================================
+-- Every mutating function records its caller in a transaction-local setting so
+-- the audit trigger can attribute the change. Nothing outside these functions
+-- can set it, because menu_api can't run arbitrary SQL.
+create or replace function public.app_act_as(p_user uuid)
+returns void
+language sql
+as $$
+  select set_config('app.user_id', coalesce(p_user::text, ''), true);
+$$;
+
+create or replace function public.app_current_user()
+returns uuid
+language sql
+stable
+as $$
+  select nullif(current_setting('app.user_id', true), '')::uuid;
+$$;
+
+create or replace function public.app_require_admin(p_caller uuid)
+returns void
+language plpgsql
+stable
+as $$
+begin
+  if not exists (select 1 from public.profiles where id = p_caller and role = 'admin') then
+    raise exception 'Admins only.' using errcode = '42501';
+  end if;
+end;
+$$;
+
+-- =============================================================================
+-- Triggers
+-- =============================================================================
+create or replace function public.log_workspace_audit()
+returns trigger
+language plpgsql
+as $$
+declare
+  v_uid   uuid := public.app_current_user();
+  v_email text;
+begin
+  -- Lock claims, heartbeats and releases touch only the lock columns; logging
+  -- them would add a row every few seconds per open editor.
+  if tg_op = 'UPDATE'
+     and new.version = old.version
+     and new.name is not distinct from old.name
+     and new.data is not distinct from old.data then
+    return new;
+  end if;
+
+  select email into v_email from public.users where id = v_uid;
+
+  if (tg_op = 'DELETE') then
+    insert into public.audit_log (workspace_id, workspace_name, action, version, user_id, user_email)
+    values (old.id, old.name, 'delete', old.version, v_uid, v_email);
+    return old;
+  elsif (tg_op = 'UPDATE') then
+    insert into public.audit_log (workspace_id, workspace_name, action, version, user_id, user_email)
+    values (new.id, new.name, 'update', new.version, v_uid, v_email);
+    return new;
+  else
+    insert into public.audit_log (workspace_id, workspace_name, action, version, user_id, user_email)
+    values (new.id, new.name, 'create', new.version, v_uid, v_email);
+    return new;
+  end if;
+end;
+$$;
+
+drop trigger if exists workspaces_audit on public.workspaces;
+create trigger workspaces_audit
+  after insert or update or delete on public.workspaces
+  for each row execute function public.log_workspace_audit();
+
+create or replace function public.touch_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
+drop trigger if exists workspaces_touch on public.workspaces;
+create trigger workspaces_touch
+  before update on public.workspaces
+  for each row execute function public.touch_updated_at();
+
+-- =============================================================================
+-- Sign-in / provisioning
+-- =============================================================================
+-- Called with the verified token's subject and email. Rejects every domain but
+-- aioapp.com, links a migrated user to the new identity provider by email, and
+-- provisions first-time users as `member`.
+--
+-- An email already linked to a DIFFERENT subject is refused rather than
+-- relinked: that means the Entra account was recreated (or the address was
+-- reassigned), and silently handing the old account's role to it is the wrong
+-- default. An admin removes the stale user from the Team screen, then the
+-- person signs in fresh.
+create or replace function public.sign_in(p_subject text, p_email text)
+returns table (id uuid, email text, role text)
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+#variable_conflict use_column
+declare
+  v_email text := lower(trim(p_email));
+  v_id    uuid;
+begin
+  if coalesce(p_subject, '') = '' then
+    raise exception 'Missing identity subject.' using errcode = '22023';
+  end if;
+  if v_email is null or split_part(v_email, '@', 2) <> 'aioapp.com' then
+    raise exception 'Only aioapp.com accounts can use Menu Manager.' using errcode = '42501';
+  end if;
+
+  select u.id into v_id from public.users u where u.idp_subject = p_subject;
+
+  if v_id is null then
+    update public.users u
+       set idp_subject = p_subject
+     where lower(u.email) = v_email and u.idp_subject is null
+    returning u.id into v_id;
+  end if;
+
+  if v_id is null then
+    if exists (select 1 from public.users u where lower(u.email) = v_email) then
+      raise exception 'This email is linked to a different Microsoft account. Ask an admin to remove the old user.'
+        using errcode = '42501';
+    end if;
+    insert into public.users (email, idp_subject) values (v_email, p_subject)
+    returning users.id into v_id;
+  end if;
+
+  update public.users u set email = v_email where u.id = v_id and u.email <> v_email;
+  insert into public.profiles (id, email) values (v_id, v_email)
+  on conflict (id) do update set email = excluded.email
+  where profiles.email is distinct from excluded.email;
+
+  return query select p.id, p.email, p.role from public.profiles p where p.id = v_id;
+end;
+$$;
+
+-- =============================================================================
+-- Workspaces
+-- =============================================================================
+create or replace function public.list_workspaces()
+returns table (
+  id uuid, name text, version bigint, updated_at timestamptz, updated_by uuid,
+  created_by uuid, locked_by uuid, locked_by_email text, locked_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select w.id, w.name, w.version, w.updated_at, w.updated_by,
+         w.created_by, w.locked_by, w.locked_by_email, w.locked_at
+    from public.workspaces w
+   order by w.updated_at desc;
+$$;
+
+create or replace function public.get_workspace(p_id uuid)
+returns setof public.workspaces
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select * from public.workspaces where id = p_id;
+$$;
+
+create or replace function public.create_workspace(
+  p_caller uuid, p_name text, p_data jsonb, p_schema_version int
+)
+returns table (
+  id uuid, name text, version bigint, updated_at timestamptz, updated_by uuid,
+  created_by uuid, locked_by uuid, locked_by_email text, locked_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+#variable_conflict use_column
+begin
+  if coalesce(trim(p_name), '') = '' then
+    raise exception 'Name cannot be empty' using errcode = '22023';
+  end if;
+  perform public.app_act_as(p_caller);
+  return query
+    insert into public.workspaces (name, data, schema_version, version, created_by, updated_by)
+    values (trim(p_name), coalesce(p_data, '{}'::jsonb), p_schema_version, 1, p_caller, p_caller)
+    returning workspaces.id, workspaces.name, workspaces.version, workspaces.updated_at,
+              workspaces.updated_by, workspaces.created_by, workspaces.locked_by,
+              workspaces.locked_by_email, workspaces.locked_at;
+end;
+$$;
+
+create or replace function public.rename_workspace(p_caller uuid, p_id uuid, p_name text)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if coalesce(trim(p_name), '') = '' then
+    raise exception 'Name cannot be empty' using errcode = '22023';
+  end if;
+  perform public.app_act_as(p_caller);
+  update public.workspaces set name = trim(p_name), updated_by = p_caller where id = p_id;
+  if not found then
+    raise exception 'Workspace not found' using errcode = 'P0002';
+  end if;
+end;
+$$;
+
+create or replace function public.delete_workspace(p_caller uuid, p_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  perform public.app_act_as(p_caller);
+  delete from public.workspaces where id = p_id;
+end;
+$$;
+
+-- Optimistic concurrency: writes only if the row is still at the version the
+-- caller loaded. Returns the new version, or null when it moved underneath.
+create or replace function public.save_workspace(
+  p_caller uuid, p_id uuid, p_expected_version bigint, p_data jsonb, p_schema_version int
+)
+returns bigint
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_version bigint;
+begin
+  perform public.app_act_as(p_caller);
+  update public.workspaces
+     set data = p_data,
+         schema_version = p_schema_version,
+         version = p_expected_version + 1,
+         updated_by = p_caller
+   where id = p_id and version = p_expected_version
+  returning version into v_version;
+  return v_version;
+end;
+$$;
+
+create or replace function public.get_workspace_version(p_id uuid)
+returns bigint
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select version from public.workspaces where id = p_id;
+$$;
+
+-- =============================================================================
+-- Single-editor lock
+-- =============================================================================
+-- Lock bookkeeping is not a content change: the audit trigger skips it, so
+-- these functions don't set the acting user.
+create or replace function public.get_lock_state(p_id uuid)
+returns table (locked_by uuid, locked_by_email text, locked_at timestamptz, force_takeover_by uuid)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select w.locked_by, w.locked_by_email, w.locked_at, w.force_takeover_by
+    from public.workspaces w
+   where w.id = p_id;
+$$;
+
+-- Claim the lock if it is free, already the caller's, or stale. On success the
+-- caller's locks on every other workspace are dropped (one active edit per user).
+create or replace function public.claim_workspace_lock(
+  p_caller uuid, p_id uuid, p_stale_after interval default interval '90 seconds'
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_email text;
+begin
+  select email into v_email from public.users where id = p_caller;
+
+  update public.workspaces
+     set locked_by = p_caller, locked_by_email = v_email, locked_at = now(),
+         force_takeover_by = null, force_takeover_at = null
+   where id = p_id
+     and (locked_by is null or locked_by = p_caller or locked_at < now() - p_stale_after);
+  if not found then
+    return false;
+  end if;
+
+  update public.workspaces
+     set locked_by = null, locked_by_email = null, locked_at = null,
+         force_takeover_by = null, force_takeover_at = null
+   where locked_by = p_caller and id <> p_id;
+  return true;
+end;
+$$;
+
+create or replace function public.release_workspace_lock(p_caller uuid, p_id uuid)
+returns void
+language sql
+security definer
+set search_path = public, pg_temp
+as $$
+  update public.workspaces
+     set locked_by = null, locked_by_email = null, locked_at = null,
+         force_takeover_by = null, force_takeover_at = null
+   where id = p_id and locked_by = p_caller;
+$$;
+
+create or replace function public.heartbeat_workspace_lock(p_caller uuid, p_id uuid)
+returns void
+language sql
+security definer
+set search_path = public, pg_temp
+as $$
+  update public.workspaces set locked_at = now() where id = p_id and locked_by = p_caller;
+$$;
+
+-- Admin override, step 1: signal the current editor's tab to flush and release.
+create or replace function public.request_force_takeover(p_caller uuid, p_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  perform public.app_require_admin(p_caller);
+  update public.workspaces
+     set force_takeover_by = p_caller, force_takeover_at = now()
+   where id = p_id;
+end;
+$$;
+
+-- Admin override, step 2: take the lock unconditionally when the editor never
+-- released (tab closed/offline). Admin-only here; on Supabase the flat RLS
+-- policy let any signed-in user make this write.
+create or replace function public.force_claim_workspace_lock(p_caller uuid, p_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_email text;
+begin
+  perform public.app_require_admin(p_caller);
+  select email into v_email from public.users where id = p_caller;
+  update public.workspaces
+     set locked_by = p_caller, locked_by_email = v_email, locked_at = now(),
+         force_takeover_by = null, force_takeover_at = null
+   where id = p_id;
+  if not found then
+    raise exception 'Workspace not found' using errcode = 'P0002';
+  end if;
+end;
+$$;
+
+-- =============================================================================
+-- Team (roles & user management)
+-- =============================================================================
+create or replace function public.get_role(p_user uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select role from public.profiles where id = p_user;
+$$;
+
+create or replace function public.list_profiles()
+returns table (id uuid, email text, role text, created_at timestamptz)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select p.id, p.email, p.role, p.created_at from public.profiles p order by p.created_at asc;
+$$;
+
+-- Refusing changes to your own role is the last-admin guard: the caller is an
+-- admin and stays one, so the admin count can never reach zero.
+create or replace function public.set_user_role(p_caller uuid, p_user uuid, p_role text)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  perform public.app_require_admin(p_caller);
+  if p_role is null or p_role not in ('admin', 'member') then
+    raise exception 'role must be "admin" or "member".' using errcode = '22023';
+  end if;
+  if p_user = p_caller then
+    raise exception 'You cannot change your own role. Ask another admin.' using errcode = '22023';
+  end if;
+  update public.profiles set role = p_role where id = p_user;
+  if not found then
+    raise exception 'No such user.' using errcode = 'P0002';
+  end if;
+end;
+$$;
+
+-- Not offboarding: an active Entra account can sign straight back in as a
+-- member. Revoke access in Entra ID.
+create or replace function public.remove_user(p_caller uuid, p_user uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  perform public.app_require_admin(p_caller);
+  if p_user = p_caller then
+    raise exception 'You cannot remove your own account.' using errcode = '22023';
+  end if;
+  delete from public.users where id = p_user;
+  if not found then
+    raise exception 'No such user.' using errcode = 'P0002';
+  end if;
+end;
+$$;
+
+-- =============================================================================
+-- API role
+-- =============================================================================
+-- menu_api is a NOLOGIN group role. Create the API's login user separately and
+-- `grant menu_api to <login user>`. It can execute the functions above and
+-- nothing else — no direct table access.
+do $$
+begin
+  if not exists (select 1 from pg_roles where rolname = 'menu_api') then
+    create role menu_api nologin;
+  end if;
+end;
+$$;
+
+revoke all on all tables in schema public from public, menu_api;
+revoke execute on all functions in schema public from public;
+grant usage on schema public to menu_api;
+grant execute on function
+  public.sign_in(text, text),
+  public.list_workspaces(),
+  public.get_workspace(uuid),
+  public.create_workspace(uuid, text, jsonb, int),
+  public.rename_workspace(uuid, uuid, text),
+  public.delete_workspace(uuid, uuid),
+  public.save_workspace(uuid, uuid, bigint, jsonb, int),
+  public.get_workspace_version(uuid),
+  public.get_lock_state(uuid),
+  public.claim_workspace_lock(uuid, uuid, interval),
+  public.release_workspace_lock(uuid, uuid),
+  public.heartbeat_workspace_lock(uuid, uuid),
+  public.request_force_takeover(uuid, uuid),
+  public.force_claim_workspace_lock(uuid, uuid),
+  public.get_role(uuid),
+  public.list_profiles(),
+  public.set_user_role(uuid, uuid, text),
+  public.remove_user(uuid, uuid)
+to menu_api;

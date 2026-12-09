@@ -1,0 +1,84 @@
+-- =============================================================================
+-- Load a Supabase export into the AWS schema
+-- =============================================================================
+-- Run by import-to-aws.sh after schema.sql, once the CSVs written by
+-- export-from-supabase.sh have been \copy'd into the supabase_export.* staging
+-- tables. Expects the target tables to be empty.
+--
+-- User ids are carried over unchanged, so workspaces.created_by/updated_by and
+-- audit_log.user_id keep pointing at the right person. The one exception is an
+-- email that has more than one auth.users row (an SSO sign-in that created a
+-- fresh user instead of linking): those collapse onto a single user, preferring
+-- an admin, then the most recent sign-in, and every reference is rewritten to it.
+--
+-- Users without an email are dropped (they can't sign in through Entra anyway);
+-- references to them become null, as `on delete set null` would.
+--
+-- Locks are cleared: nobody holds a session on the new stack at cutover.
+-- =============================================================================
+
+begin;
+
+create temp table user_map on commit drop as
+with ranked as (
+  select u.id,
+         lower(trim(u.email)) as email,
+         u.created_at,
+         row_number() over (
+           partition by lower(trim(u.email))
+           order by (p.role = 'admin') desc nulls last,
+                    u.last_sign_in_at desc nulls last,
+                    u.created_at asc
+         ) as rn
+    from supabase_export.auth_users u
+    left join supabase_export.profiles p on p.id = u.id
+   where coalesce(trim(u.email), '') <> ''
+)
+select r.id as old_id, c.id as new_id, c.email, c.created_at, (r.rn = 1) as is_canonical
+  from ranked r
+  join ranked c on c.email = r.email and c.rn = 1;
+
+insert into public.users (id, email, created_at)
+select new_id, email, created_at from user_map where is_canonical;
+
+-- A duplicate that was an admin makes the surviving user an admin.
+insert into public.profiles (id, email, role, created_at)
+select m.new_id,
+       m.email,
+       case when bool_or(p.role = 'admin') then 'admin' else 'member' end,
+       min(coalesce(p.created_at, m.created_at))
+  from user_map m
+  left join supabase_export.profiles p on p.id = m.old_id
+ group by m.new_id, m.email;
+
+alter table public.workspaces disable trigger user;
+
+insert into public.workspaces (
+  id, name, data, schema_version, version, created_by, updated_by, created_at, updated_at
+)
+select w.id, w.name, w.data, w.schema_version, w.version,
+       cb.new_id, ub.new_id, w.created_at, w.updated_at
+  from supabase_export.workspaces w
+  left join user_map cb on cb.old_id = w.created_by
+  left join user_map ub on ub.old_id = w.updated_by;
+
+alter table public.workspaces enable trigger user;
+
+-- History keeps the original ids of users who no longer exist; only merged
+-- duplicates are rewritten.
+insert into public.audit_log (
+  id, workspace_id, workspace_name, action, version, user_id, user_email, created_at
+)
+overriding system value
+select a.id, a.workspace_id, a.workspace_name, a.action, a.version,
+       coalesce(m.new_id, a.user_id), a.user_email, a.created_at
+  from supabase_export.audit_log a
+  left join user_map m on m.old_id = a.user_id;
+
+select setval(
+  pg_get_serial_sequence('public.audit_log', 'id'),
+  coalesce((select max(id) from public.audit_log), 0) + 1,
+  false
+);
+
+commit;
