@@ -6,12 +6,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 npm run dev        # Start Vite dev server
-npm run build      # Production build (also used to type-check — clean output means no TS errors)
+npm run build      # Production build (does not type-check)
 npm run lint       # ESLint
 npm run preview    # Preview production build
 ```
 
-There is no test suite. Use `npm run build` to verify TypeScript correctness.
+There is no test suite. Type-check with `npx tsc -p tsconfig.app.json --noEmit` — `npm run build` strips types without checking them.
 
 ## What this app is
 

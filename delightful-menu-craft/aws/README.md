@@ -1,0 +1,96 @@
+# Moving off Supabase and Vercel to AWS
+
+The app keeps running on Supabase + Vercel until cutover. This folder holds the
+AWS side, built so the parts that need AWS credentials are as small as possible.
+
+## Ready now
+
+- **`db/schema.sql`** — the Postgres schema for RDS/Aurora. Every rule that used
+  to live in Supabase (RLS, `auth.uid()`, the sign-up hook, the `set-role` /
+  `remove-user` functions, the lock and save conditions in the client) is a SQL
+  function that takes the caller's user id explicitly. The API's login role
+  (`menu_api`) can execute those functions and has no table access.
+- **`db/export-from-supabase.sh` → `db/import-to-aws.sh`** — moves users, roles,
+  workspaces and audit history. User ids are kept, so nothing is remapped.
+- **`db/test/`** — runs the schema and the import against an in-process
+  Postgres and exercises every function: `cd aws/db && npm install && npm test`.
+- **`src/lib/backend/`** — the app's only route to a server. `types.ts` is the
+  contract; `supabaseBackend.ts` implements it today.
+
+Deliberate behaviour changes in the new schema: lock-only updates are no longer
+written to `audit_log` (heartbeats logged a row every 8s per open editor), lock
+staleness is judged by the database clock instead of the browser's, and the
+unconditional force-claim is admin-only (any signed-in user could make that
+write under Supabase's flat RLS).
+
+## What the API has to do
+
+Per request: verify the identity provider's token, call
+`sign_in(subject, email)` to get the caller's user id (cache it by subject),
+then call one function. Map SQLSTATE `42501` → 403, `22023` → 400, `P0002` → 404.
+
+| `Backend` method | SQL function |
+|---|---|
+| `getMyRole` | `sign_in` (returns the role) |
+| `listWorkspaces` | `list_workspaces()` |
+| `getWorkspace` | `get_workspace(id)` |
+| `createWorkspace` | `create_workspace(caller, name, data, schema_version)` |
+| `renameWorkspace` | `rename_workspace(caller, id, name)` |
+| `deleteWorkspace` | `delete_workspace(caller, id)` |
+| `saveWorkspace` | `save_workspace(caller, id, expected_version, data, schema_version)` — null = conflict |
+| `getWorkspaceVersion` | `get_workspace_version(id)` |
+| `getLockState` | `get_lock_state(id)` |
+| `claimLock` | `claim_workspace_lock(caller, id, stale_after)` |
+| `releaseLock` | `release_workspace_lock(caller, id)` |
+| `heartbeatLock` | `heartbeat_workspace_lock(caller, id)` |
+| `requestForceTakeover` | `request_force_takeover(caller, id)` |
+| `forceClaimLock` | `force_claim_workspace_lock(caller, id)` |
+| `listProfiles` | `list_profiles()` |
+| `setUserRole` | `set_user_role(caller, user, role)` |
+| `removeUser` | `remove_user(caller, user)` |
+| `getSignedUploadUrl` | none — port `supabase/functions/get-signed-upload-url` |
+
+The upload signer ports almost unchanged: replace its Supabase token check with
+the API's, and drop the access-key secrets in favour of the function's IAM role
+(`s3:PutObject` on the bucket).
+
+Workspace payloads are whole menus; keep the API's body limit comfortably above
+the largest `data` blob in the export.
+
+`pagehide` releases the lock with a plain request that the browser may cut off;
+the 90s staleness window already covers that. If the AWS backend uses `fetch`,
+pass `keepalive: true` for `releaseLock`.
+
+## Still open (needs AWS access or a decision)
+
+1. **API runtime** — API Gateway + Lambda + RDS Proxy, or one small service on
+   App Runner / ECS Fargate.
+2. **Auth** — Cognito federated with Entra ID, or MSAL in the browser with the
+   API validating Entra tokens directly. Either way, implement
+   `Backend.auth` and pass the token subject to `sign_in`.
+3. **Hosting** — S3 + CloudFront or Amplify Hosting. Serve `index.html` for
+   403/404 so deep links (`/workspaces`, `/team`) load; this replaces the
+   rewrite in the root `vercel.json`. Add a deploy pipeline (Amplify builds on
+   push; S3 + CloudFront needs a GitHub Actions job: build, `s3 sync`,
+   invalidate).
+4. **`awsBackend.ts`** — implement `Backend` against the API and switch
+   `src/lib/backend/index.ts`. Replace the `VITE_SUPABASE_*` variables with
+   the API URL and auth settings.
+
+## Cutover runbook
+
+1. Provision RDS, apply nothing yet. Create the API login user and
+   `grant menu_api to <user>` after step 3.
+2. Announce a short freeze; ask editors to close the app.
+3. `SUPABASE_DB_URL=… ./db/export-from-supabase.sh` then
+   `AWS_DB_URL=… ./db/import-to-aws.sh`. Compare the printed counts.
+4. Deploy the API and the frontend built with `awsBackend`.
+5. Add the new domain's redirect URI in Entra ID; remove the Supabase one later.
+6. Sign in as an admin and check: projects list, open/edit/save, a second
+   browser sees the lock, Team screen, image upload.
+7. Point the domain at AWS. Keep Supabase read-only for a week, then delete it
+   along with `supabase/`, `src/lib/supabase.ts`, `supabaseBackend.ts`,
+   `@supabase/supabase-js`, and `vercel.json`.
+
+Everyone signs in again after cutover. Their accounts, roles and projects
+carry over: the first sign-in links the existing user by email.

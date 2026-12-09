@@ -27,7 +27,9 @@ Types live in `delightful-menu-craft/src/types/menu.ts` and mirror a multi-sheet
 - `delightful-menu-craft/src/App.tsx` — routing + providers; routes `/login`, `/workspaces`, `/team` (admin-only), `/` (builder, requires auth + loaded workspace).
 - `delightful-menu-craft/src/pages/Index.tsx` — main builder shell (left icon nav / main content / right detail panel).
 - `delightful-menu-craft/src/store/menuStore.ts` — single Zustand store (UI + data state), localStorage key `menu-manager-storage`, versioned migrations.
-- `delightful-menu-craft/src/lib/workspaceSync.ts` — Supabase sync, autosave, edit-lock logic.
+- `delightful-menu-craft/src/lib/workspaceSync.ts` — cloud sync, autosave, edit-lock logic.
+- `delightful-menu-craft/src/lib/backend/` — the only code that talks to a server. `types.ts` is the `Backend` contract; `supabaseBackend.ts` implements it. Add server calls here, never by importing `@/lib/supabase` elsewhere.
+- `delightful-menu-craft/aws/` — the in-progress move to AWS: Postgres schema, Supabase data migration, tests (`cd aws/db && npm test`) and the cutover runbook in `aws/README.md`.
 - `delightful-menu-craft/src/lib/visibility.ts` — channel definitions (single source of truth).
 - `delightful-menu-craft/src/lib/excelParser.ts` / `excelExporter.ts` — Excel import/export.
 - `delightful-menu-craft/src/types/menu.ts` — all entity types.
@@ -45,7 +47,7 @@ npm run build:dev    # development-mode build
 npm run lint         # ESLint
 npm run preview      # preview the production build
 ```
-There is **no test suite** — use `npm run build` to verify TypeScript correctness.
+There is **no test suite** for the app. `npm run build` does not type-check (Vite strips types); run `npx tsc -p tsconfig.app.json --noEmit` for that.
 
 Docker (local dev only; runs the dev server on port 8080):
 ```bash
