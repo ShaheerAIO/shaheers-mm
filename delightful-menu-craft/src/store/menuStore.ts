@@ -21,7 +21,6 @@ import type {
   ExcelMenuData,
   TabType,
   ViewMode,
-  AiPatch,
 } from '@/types/menu';
 import { DEFAULT_MENU_COLOR } from '@/lib/posColors';
 import {
@@ -259,8 +258,6 @@ interface MenuState {
   setTaxRate: (rate: number) => void;
 
   // Actions - AI Enhancement
-  applyAiPatches: (patches: AiPatch[], newStations: string[]) => void;
-
   // Actions - Bulk Item Update
   bulkUpdateItems: (ids: number[], transform: (item: Item) => Partial<Item>) => void;
 
@@ -1924,63 +1921,6 @@ export const useMenuStore = create<MenuState>()(
           return { ...item, stationIds: serializeStationIdsCsv(remaining) };
         }),
       })),
-
-      applyAiPatches: (patches, newStations) => set((state) => {
-        if (state.isReadOnly) return {};
-        let items = [...state.items];
-        let categories = [...state.categories];
-        let stations = [...state.stations];
-
-        const resolveOrCreateStation = (nameOrId: string): number => {
-          const parsed = parseInt(nameOrId, 10);
-          if (!isNaN(parsed) && parsed > 0) {
-            if (!stations.find((s) => s.id === parsed)) {
-              stations = [...stations, { id: parsed }].sort((a, b) => a.id - b.id);
-            }
-            return parsed;
-          }
-          const id = getNextStationId(stations);
-          stations = [...stations, { id }].sort((a, b) => a.id - b.id);
-          return id;
-        };
-
-        // Pre-register new stations the AI proposed
-        for (const s of newStations) {
-          const trimmed = s.trim();
-          if (trimmed) resolveOrCreateStation(trimmed);
-        }
-
-        for (const patch of patches) {
-          switch (patch.kind) {
-            case 'item_rename':
-              items = items.map((i) =>
-                i.id === patch.entityId ? { ...i, posDisplayName: patch.to } : i,
-              );
-              break;
-            case 'item_station': {
-              const stationId = resolveOrCreateStation(patch.to.trim());
-              items = items.map((i) =>
-                i.id === patch.entityId
-                  ? { ...i, stationIds: serializeStationIdsCsv([stationId]) }
-                  : i,
-              );
-              break;
-            }
-            case 'item_description':
-              items = items.map((i) =>
-                i.id === patch.entityId ? { ...i, itemDescription: patch.to } : i,
-              );
-              break;
-            case 'category_rename':
-              categories = categories.map((c) =>
-                c.id === patch.entityId ? { ...c, posDisplayName: patch.to } : c,
-              );
-              break;
-          }
-        }
-
-        return { items, categories, stations };
-      }),
 
       setTaxRate: (rate) => set({ taxRate: rate }),
 

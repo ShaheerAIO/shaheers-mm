@@ -327,30 +327,3 @@ export interface ExcelMenuData {
 
 // Helper type for creating new entities with auto-generated IDs
 export type NewEntity<T> = Omit<T, 'id'>;
-
-// =============================================================================
-// AI Enhancement Types
-// =============================================================================
-
-export type AiPatchKind = 'item_station' | 'item_rename' | 'item_description' | 'category_rename';
-
-export interface AiPatch {
-  id: string;
-  kind: AiPatchKind;
-  entityId: number;
-  /** Human-readable summary shown in the review table */
-  label: string;
-  /** Name of the model field being changed */
-  field: string;
-  from: string;
-  to: string;
-  confidence: 'high' | 'medium' | 'low';
-  reason: string;
-}
-
-export interface AiEnhanceResult {
-  patches: AiPatch[];
-  /** New station names the AI inferred (may not exist in store yet) */
-  newStations: string[];
-  summary: string;
-}

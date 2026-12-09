@@ -15,7 +15,7 @@ There is no test suite. Use `npm run build` to verify TypeScript correctness.
 
 ## What this app is
 
-A restaurant POS menu management tool. Operators build menus (menus → categories → items), configure modifiers/options, set per-channel visibility and day/time availability, manage kitchen stations, and import/export everything via Excel. There is also a Claude-powered AI enhancement flow for station assignment and name generation.
+A restaurant POS menu management tool. Operators build menus (menus → categories → items), configure modifiers/options, set per-channel visibility and day/time availability, manage kitchen stations, and import/export everything via Excel.
 
 ## State: Zustand + localStorage
 
@@ -67,10 +67,6 @@ The **menu-builder** tab is the primary editing surface: `MenuBuilderContent` �
 ## Dropdown pattern for channel visibility + scheduling
 
 All channel-visibility sections use the same collapsible dropdown UI pattern: a trigger button showing "All / None / comma list", chevron toggle, expanding to channel checkboxes. In entity detail panels (Menu, Category, Item) the schedule editor (bulk hours setter + per-day toggles + expanded-day time picker) is embedded inside each group's expanded panel so On-Prem and Off-Prem get independent schedules. See `MenuDetailPanel.tsx` availability section for the canonical reference. `ItemDetailPanel`, `CreateModifierPanel`, and `ModifierLibraryContent` all follow the same pattern using `getChannelsByGroup()`.
-
-## AI enhancement
-
-`src/lib/aiEnhance.ts` calls Claude Haiku with a compact payload (item names + existing station map). The hook `src/hooks/useAiEnhance.ts` manages the load → review → accept/reject → apply state machine. The review UI is in `AiEnhanceModal.tsx`. Patches are applied via `applyAiPatches()` in the store.
 
 ## UI language (AIO design system)
 

@@ -92,7 +92,7 @@ export function KioskPreview() {
         <div className="text-center text-[#9A9A9A]">
           <Upload className="mx-auto mb-4 h-12 w-12 opacity-60" />
           <h3 className="mb-2 text-lg font-medium text-[#6B6B6B]">No Data Loaded</h3>
-          <p className="text-sm">Import an Excel file or use the DoorDash extension to preview</p>
+          <p className="text-sm">Import an Excel file to preview</p>
         </div>
       </div>
     );

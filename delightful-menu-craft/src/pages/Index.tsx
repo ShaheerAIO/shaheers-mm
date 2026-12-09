@@ -3,12 +3,10 @@ import { MainContent } from '@/components/layout/MainContent';
 import { RightSidebar } from '@/components/layout/RightSidebar';
 import { ReadOnlyBanner } from '@/components/menu-builder/ReadOnlyBanner';
 import { useMenuStore } from '@/store/menuStore';
-import { useExtensionImport } from '@/hooks/useExtensionImport';
 import { cn } from '@/lib/utils';
 
 const Index = () => {
   const { activeTab } = useMenuStore();
-  useExtensionImport();
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-background">

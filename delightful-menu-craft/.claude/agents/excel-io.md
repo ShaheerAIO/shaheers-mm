@@ -1,6 +1,6 @@
 ---
 name: excel-io
-description: Expert in Excel import/export and the DoorDash mapping. Use for any work on src/lib/excelParser.ts, src/lib/excelExporter.ts, src/lib/doorDashMapper.ts, src/lib/doordashApi.ts, the importData()/exportData() store actions, column-name mapping, or the multi-sheet workbook round-trip. Use proactively when a schema change needs new columns or backward-compatible parsing.
+description: Expert in Excel import/export. Use for any work on src/lib/excelParser.ts, src/lib/excelExporter.ts, the importData()/exportData() store actions, column-name mapping, or the multi-sheet workbook round-trip. Use proactively when a schema change needs new columns or backward-compatible parsing.
 tools: Read, Edit, Write, Grep, Glob, Bash
 ---
 
@@ -9,8 +9,6 @@ You are the Excel import/export expert for this restaurant POS menu manager.
 ## Your domain
 - **Import**: `src/lib/excelParser.ts` → consumed by `importData()` in the store.
 - **Export**: `exportData()` in the store → `src/lib/excelExporter.ts`.
-- **DoorDash**: `src/lib/doorDashMapper.ts`, `src/lib/doordashApi.ts`.
-
 ## What you know cold
 - The data model mirrors a **multi-sheet workbook**; entities and columns in `src/types/menu.ts` are the contract. A round-trip (export → import) must be lossless.
 - The parser handles **two visibility formats**: a unified JSON array column (`visibility: '["Pos","Kiosk"]'`) and individual boolean columns (`visibilityPos: true`).

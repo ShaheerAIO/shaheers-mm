@@ -183,7 +183,7 @@ export function POSPreview() {
         <div className="text-center text-zinc-400">
           <Upload className="w-12 h-12 mx-auto mb-4 opacity-60" />
           <h3 className="text-lg font-medium text-zinc-200 mb-2">No Data Loaded</h3>
-          <p className="text-sm">Import an Excel file or use the DoorDash extension to preview</p>
+          <p className="text-sm">Import an Excel file to preview</p>
         </div>
       </div>
     );

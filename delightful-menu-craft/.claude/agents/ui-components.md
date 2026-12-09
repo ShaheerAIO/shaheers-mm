@@ -17,7 +17,7 @@ You are the UI/React expert for this restaurant POS menu manager (React + Vite +
 - The **menu-builder** tab is the primary surface: `MenuBuilderContent` → `CategoryColumns` (two-column category + item lists) or `POSPreview` (QSR/TSR modes).
 
 ## Key components (src/components/menu-builder/)
-`MenuDetailPanel`, `CategoryColumn(s)`, `ItemDetailPanel`, `CreateModifierPanel`, `CreateOptionPanel`, `AddItemsModal`, `AiEnhanceModal`, `POSPreview`, `TopBar`.
+`MenuDetailPanel`, `CategoryColumn(s)`, `ItemDetailPanel`, `CreateModifierPanel`, `CreateOptionPanel`, `AddItemsModal`, `POSPreview`, `TopBar`.
 
 ## The channel-visibility dropdown pattern
 All channel-visibility sections share one collapsible pattern: a trigger button showing "All / None / comma list", a chevron toggle, expanding to channel checkboxes. In entity detail panels (Menu, Category, Item) the **schedule editor** (bulk hours setter + per-day toggles + expanded-day time picker) is embedded inside each group's expanded panel so On-Prem and Off-Prem get independent schedules.

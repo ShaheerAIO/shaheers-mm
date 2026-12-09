@@ -90,19 +90,7 @@ Sign-in is Microsoft-only — no passwords, no email/password provider.
 
 
 
-## 4. AI Enhance edge function (optional but recommended)
-
-Moves the Anthropic key off the browser.
-
-```bash
-supabase link --project-ref YOUR-PROJECT-REF
-supabase secrets set ANTHROPIC_API_KEY=sk-ant-...
-supabase functions deploy ai-enhance
-```
-
-JWT verification is on by default — only logged-in users can invoke it.
-
-## 5. Roles & in-app user management
+## 4. Roles & in-app user management
 
 Everyone who signs in through Microsoft arrives as `member`; an admin
 promotes them to `admin` from the in-app **Team** screen. Setup:
@@ -132,15 +120,18 @@ promotes them to `admin` from the in-app **Team** screen. Setup:
 
 ## Undeploying the retired functions
 
-`create-user`, `set-password`, and `invite-user` are deleted from this repo.
-`set-password` in particular was a genuine SSO bypass — it let an admin mint a
-password that skips Entra MFA and conditional access. Deleting the local
-directory does **not** undeploy the function from Supabase — you must also run:
+`create-user`, `set-password`, `invite-user`, and `ai-enhance` are deleted from
+this repo. `set-password` in particular was a genuine SSO bypass — it let an
+admin mint a password that skips Entra MFA and conditional access. Deleting the
+local directory does **not** undeploy the function from Supabase — you must also
+run:
 
 ```bash
 supabase functions delete create-user
 supabase functions delete set-password
 supabase functions delete invite-user
+supabase functions delete ai-enhance
+supabase secrets unset ANTHROPIC_API_KEY
 ```
 
 

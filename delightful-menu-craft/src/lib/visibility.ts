@@ -521,36 +521,3 @@ export function buildGroupSchedulesSummary(map: ChannelGroupSchedules): string {
   const off = buildDaysSummary(map['Off-Prem']);
   return on === off ? on : `On-Prem: ${on} · Off-Prem: ${off}`;
 }
-
-/**
- * Normalize optional boolean visibility fields from the DoorDash scraper
- * payload. The scraper may still send legacy `visibilityOnline` / `visibilityThirdParty`.
- * All fields default to `true` when absent.
- */
-export function parseVisibilityFromScraper(item: {
-  visibilityPos?: boolean;
-  visibilityKiosk?: boolean;
-  visibilityQr?: boolean;
-  visibilityWebsite?: boolean;
-  visibilityMobileApp?: boolean;
-  visibilityDoordash?: boolean;
-  visibilityMenuBoard?: boolean;
-  // legacy names still accepted
-  visibilityOnline?: boolean;
-  visibilityThirdParty?: boolean;
-}): Record<VisibilityChannelKey, boolean> {
-  const online = item.visibilityOnline ?? true;
-  const thirdParty = item.visibilityThirdParty ?? true;
-  return {
-    visibilityPos:        item.visibilityPos        ?? true,
-    visibilityKiosk:      item.visibilityKiosk      ?? true,
-    visibilityMenuBoard:  item.visibilityMenuBoard  ?? true,
-    visibilityMobileApp:  item.visibilityMobileApp  ?? online,
-    visibilityNugget:     true,
-    visibilityCatering:   true,
-    visibilityQr:         item.visibilityQr         ?? online,
-    visibilityWebsite:    item.visibilityWebsite     ?? online,
-    visibilityOnline:     online,
-    visibilityDoordash:   item.visibilityDoordash   ?? thirdParty,
-  };
-}
