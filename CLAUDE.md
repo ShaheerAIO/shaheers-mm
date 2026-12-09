@@ -47,7 +47,7 @@ npm run build:dev    # development-mode build
 npm run lint         # ESLint
 npm run preview      # preview the production build
 ```
-There is **no test suite** for the app. `npm run build` does not type-check (Vite strips types); run `npx tsc -p tsconfig.app.json --noEmit` for that.
+`npm test` runs the edit-lock suite (`src/lib/__tests__/editLock.test.ts`: real `workspaceSync` in simulated tabs against `aws/db/schema.sql` in PGlite, with fake timers). `npm run build` does not type-check (Vite strips types); run `npx tsc -p tsconfig.app.json --noEmit` for that.
 
 Docker (local dev only; runs the dev server on port 8080):
 ```bash

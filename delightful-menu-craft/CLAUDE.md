@@ -11,7 +11,7 @@ npm run lint       # ESLint
 npm run preview    # Preview production build
 ```
 
-There is no test suite. Type-check with `npx tsc -p tsconfig.app.json --noEmit` — `npm run build` strips types without checking them.
+`npm test` runs the edit-lock suite. Type-check with `npx tsc -p tsconfig.app.json --noEmit` — `npm run build` strips types without checking them.
 
 ## What this app is
 
