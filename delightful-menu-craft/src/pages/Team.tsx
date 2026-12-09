@@ -5,29 +5,8 @@ import { ArrowLeft, Loader2, Search, Shield, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { supabase } from '@/lib/supabase';
+import { backend, type ProfileRow } from '@/lib/backend';
 import { useAuth, type UserRole } from '@/contexts/AuthContext';
-
-interface ProfileRow {
-  id: string;
-  email: string | null;
-  role: UserRole;
-  created_at: string;
-}
-
-/** supabase-js hides a function's real message in error.context (the Response). */
-async function fnErrorMessage(error: unknown, fallback: string): Promise<string> {
-  const ctx = (error as { context?: Response } | null)?.context;
-  if (ctx && typeof ctx.json === 'function') {
-    try {
-      const body = await ctx.json();
-      if (body?.error) return String(body.error);
-    } catch {
-      /* body wasn't JSON */
-    }
-  }
-  return (error as Error)?.message ?? fallback;
-}
 
 export default function Team() {
   const navigate = useNavigate();
@@ -37,14 +16,10 @@ export default function Team() {
   const [savingRole, setSavingRole] = useState<string | null>(null);
 
   const refresh = () =>
-    supabase
-      .from('profiles')
-      .select('id, email, role, created_at')
-      .order('created_at', { ascending: true })
-      .then(({ data, error }) => {
-        if (error) toast.error(`Could not load team: ${error.message}`);
-        setRows((data ?? []) as ProfileRow[]);
-      });
+    backend.listProfiles().then(setRows, (error: Error) => {
+      toast.error(`Could not load team: ${error.message}`);
+      setRows([]);
+    });
 
   useEffect(() => {
     void refresh();
@@ -65,13 +40,13 @@ export default function Team() {
   const handleSetRole = async (row: ProfileRow, next: UserRole) => {
     if (next === row.role) return;
     setSavingRole(row.id);
-    const { data, error } = await supabase.functions.invoke('set-role', {
-      body: { userId: row.id, role: next },
-    });
-    setSavingRole(null);
-    if (error || data?.error) {
-      toast.error(`Could not change role: ${data?.error ?? (await fnErrorMessage(error, 'Unknown error'))}`);
+    try {
+      await backend.setUserRole(row.id, next);
+    } catch (error) {
+      toast.error(`Could not change role: ${(error as Error).message}`);
       return;
+    } finally {
+      setSavingRole(null);
     }
     toast.success(
       `${row.email ?? 'User'} is now ${next === 'admin' ? 'an admin' : 'a member'}. They will see the change after a reload.`
@@ -86,11 +61,10 @@ export default function Team() {
       `If their AIO Microsoft account is still active they can sign back in as a member — ` +
       `disable them in Entra ID to revoke access for good.`
     )) return;
-    const { data, error } = await supabase.functions.invoke('remove-user', {
-      body: { userId: row.id },
-    });
-    if (error || data?.error) {
-      toast.error(`Could not remove: ${data?.error ?? (await fnErrorMessage(error, 'Unknown error'))}`);
+    try {
+      await backend.removeUser(row.id);
+    } catch (error) {
+      toast.error(`Could not remove: ${(error as Error).message}`);
       return;
     }
     toast.success(`Removed ${label}.`);

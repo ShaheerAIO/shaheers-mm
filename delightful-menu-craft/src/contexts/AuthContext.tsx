@@ -1,9 +1,8 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import type { Session, User } from '@supabase/supabase-js';
-import { supabase } from '@/lib/supabase';
+import { backend, type AppUser, type UserRole } from '@/lib/backend';
 import { leaveWorkspace } from '@/lib/workspaceSync';
 
-export type UserRole = 'admin' | 'member';
+export type { UserRole };
 
 // The OAuth round-trip leaves and re-enters the app, so the deep link the user
 // originally asked for can't ride on router state. Same tab => sessionStorage.
@@ -17,7 +16,7 @@ export function takeAuthRedirect(): string {
 }
 
 interface AuthContextValue {
-  user: User | null;
+  user: AppUser | null;
   role: UserRole | null;
   isAdmin: boolean;
   loading: boolean; // true until the initial session AND role check resolve
@@ -27,64 +26,56 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
-async function fetchRole(userId: string): Promise<UserRole | null> {
-  const { data, error } = await supabase.from('profiles').select('role').eq('id', userId).single();
-  // A silent failure here degrades an admin to member-level UI, so say so.
-  if (error) console.error('[auth] could not load role', error);
-  return (data?.role as UserRole | undefined) ?? null;
+async function fetchRole(): Promise<UserRole | null> {
+  try {
+    return await backend.getMyRole();
+  } catch (error) {
+    // A silent failure here degrades an admin to member-level UI, so say so.
+    console.error('[auth] could not load role', error);
+    return null;
+  }
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<Session | null>(null);
+  const [user, setUser] = useState<AppUser | null>(null);
   const [role, setRole] = useState<UserRole | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     // Resolve role before clearing `loading` so route guards don't flicker.
-    const resolve = async (s: Session | null) => {
-      setSession(s);
-      setRole(s?.user ? await fetchRole(s.user.id) : null);
+    const resolve = async (u: AppUser | null) => {
+      setUser(u);
+      setRole(u ? await fetchRole() : null);
     };
 
-    supabase.auth.getSession().then(async ({ data }) => {
-      await resolve(data.session);
+    backend.auth.getUser().then(async (u) => {
+      await resolve(u);
       setLoading(false);
     });
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, newSession) => {
-      void resolve(newSession);
+    return backend.auth.onUserChange((u) => {
+      void resolve(u);
     });
-
-    return () => sub.subscription.unsubscribe();
   }, []);
 
   const signInWithMicrosoft: AuthContextValue['signInWithMicrosoft'] = async (from) => {
     sessionStorage.setItem(REDIRECT_KEY, from);
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'azure',
-      options: {
-        // Supabase Auth requires Azure to return an email; GoTrue adds `openid`
-        // itself. No `offline_access` — we never call Microsoft Graph.
-        scopes: 'email',
-        // Must be allow-listed in Supabase → Authentication → URL Configuration.
-        redirectTo: `${window.location.origin}/login`,
-      },
-    });
+    const { error } = await backend.auth.signInWithMicrosoft(`${window.location.origin}/login`);
     if (error) sessionStorage.removeItem(REDIRECT_KEY);
     // On success the browser navigates away; only failures return here.
-    return { error: error?.message ?? null };
+    return { error };
   };
 
   const signOut = async () => {
-    // Release any held edit lock while the JWT is still valid, then sign out.
+    // Release any held edit lock while the session is still valid, then sign out.
     await leaveWorkspace();
-    await supabase.auth.signOut();
+    await backend.auth.signOut();
   };
 
   return (
     <AuthContext.Provider
       value={{
-        user: session?.user ?? null,
+        user,
         role,
         isAdmin: role === 'admin',
         loading,

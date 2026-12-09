@@ -5,7 +5,9 @@ import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useAuth, takeAuthRedirect } from '@/contexts/AuthContext';
-import { isSupabaseConfigured, oauthError } from '@/lib/supabase';
+import { backend } from '@/lib/backend';
+
+const { isConfigured, authRedirectError } = backend;
 
 /** Microsoft's four-square mark. lucide ships no brand logos, and Microsoft's
  *  sign-in branding requires the mark alongside the label. The Button's
@@ -36,7 +38,7 @@ export default function Login() {
 
   // Surface an Entra / auth-hook rejection (e.g. a non-aioapp.com account).
   useEffect(() => {
-    if (oauthError) toast.error(oauthError);
+    if (authRedirectError) toast.error(authRedirectError);
   }, []);
 
   // A successful exchange fires SIGNED_IN and the effect below navigates away.
@@ -91,7 +93,7 @@ export default function Login() {
             <CardDescription>Use your AIO Microsoft account.</CardDescription>
           </CardHeader>
           <CardContent>
-            {!isSupabaseConfigured && (
+            {!isConfigured && (
               <p className="mb-4 rounded-[var(--aio-r-2)] border border-danger-edge bg-danger-bg p-3 text-[13px] text-danger">
                 Supabase is not configured. Set <code>VITE_SUPABASE_URL</code> and{' '}
                 <code>VITE_SUPABASE_ANON_KEY</code> in <code>.env.local</code>.
@@ -101,7 +103,7 @@ export default function Login() {
               variant="secondary"
               className="h-10 w-full border-[var(--aio-border)] hover:border-rule-2"
               onClick={() => void handleSignIn()}
-              disabled={busy || !isSupabaseConfigured}
+              disabled={busy || !isConfigured}
             >
               <MicrosoftMark />
               {busy ? 'Redirecting to Microsoft…' : 'Continue with Microsoft'}

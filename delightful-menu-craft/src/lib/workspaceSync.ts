@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { toast } from 'sonner';
-import { supabase } from './supabase';
+import { backend, type LockState, type WorkspaceMeta } from './backend';
 import {
   useMenuStore,
   STORE_VERSION,
@@ -27,18 +27,7 @@ const LOCK_POLL_MS = 15_000;
 /** How long forceTakeOver waits for the editor to release before overriding. */
 const FORCE_WAIT_MS = 10_000;
 
-/** Lightweight row used by the project picker (no heavy `data` blob). */
-export interface WorkspaceMeta {
-  id: string;
-  name: string;
-  version: number;
-  updated_at: string;
-  updated_by: string | null;
-  created_by: string | null;
-  locked_by: string | null;
-  locked_by_email: string | null;
-  locked_at: string | null;
-}
+export type { WorkspaceMeta };
 
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
 
@@ -77,10 +66,17 @@ let lockPollTimer: ReturnType<typeof setInterval> | null = null;
 let activityAttached = false;
 let lastActivityAt = 0;
 let currentUid: string | null = null;
-let currentEmail: string | null = null;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-const nowIso = () => new Date().toISOString();
+
+/** Lock bookkeeping is best-effort: a failed call falls back, and the next tick retries. */
+async function quietly<T>(call: Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await call;
+  } catch {
+    return fallback;
+  }
+}
 
 // --- diagnostic logging (flip LOCK_DEBUG to false to silence) ----------------
 const LOCK_DEBUG = false;
@@ -173,59 +169,19 @@ function detachActivityListeners() {
 }
 
 // --- lock primitives ---------------------------------------------------------
-interface LockState {
-  locked_by: string | null;
-  locked_by_email: string | null;
-  locked_at: string | null;
-  force_takeover_by: string | null;
+function fetchLockState(id: string): Promise<LockState | null> {
+  return quietly(backend.getLockState(id), null);
 }
 
-async function fetchLockState(id: string): Promise<LockState | null> {
-  const { data } = await supabase
-    .from('workspaces')
-    .select('locked_by, locked_by_email, locked_at, force_takeover_by')
-    .eq('id', id)
-    .maybeSingle();
-  return (data as LockState | null) ?? null;
-}
-
-/** Atomically claim the lock if it is free, already ours, or stale. */
-async function claimLock(id: string, uid: string, email: string | null): Promise<boolean> {
-  const staleBefore = new Date(Date.now() - ABANDONED_MS).toISOString();
-  const { data, error } = await supabase
-    .from('workspaces')
-    .update({
-      locked_by: uid,
-      locked_by_email: email,
-      locked_at: nowIso(),
-      force_takeover_by: null,
-      force_takeover_at: null,
-    })
-    .eq('id', id)
-    .or(`locked_by.is.null,locked_by.eq.${uid},locked_at.lt.${staleBefore}`)
-    .select('locked_by')
-    .maybeSingle();
-  const won = !error && !!data && (data as { locked_by: string | null }).locked_by === uid;
-  lockLog('claimLock', { id, staleBefore, won, error: error?.message, row: data });
-
-  // One active edit per user: becoming editor of `id` drops this user's lock on
-  // every other project, so a forgotten/second tab can't keep them "editing"
-  // two projects at once. Other tabs detect the loss on their next editorTick.
-  if (won) {
-    const { data: cleared } = await supabase
-      .from('workspaces')
-      .update({
-        locked_by: null,
-        locked_by_email: null,
-        locked_at: null,
-        force_takeover_by: null,
-        force_takeover_at: null,
-      })
-      .eq('locked_by', uid)
-      .neq('id', id)
-      .select('id');
-    if (cleared?.length) lockLog('claimLock:released-others', { count: cleared.length });
-  }
+/**
+ * Atomically claim the lock if it is free, already ours, or stale. Winning also
+ * drops this user's lock on every other project (one active edit per user), so
+ * a forgotten/second tab can't keep them "editing" two projects at once. Other
+ * tabs detect the loss on their next editorTick.
+ */
+async function claimLock(id: string): Promise<boolean> {
+  const won = await quietly(backend.claimLock(id, ABANDONED_MS), false);
+  lockLog('claimLock', { id, won });
   return won;
 }
 
@@ -235,19 +191,8 @@ async function releaseLockFor(id: string): Promise<void> {
     lockLog('releaseLockFor:skip', { id, reason: 'no currentUid' });
     return;
   }
-  const { data, error } = await supabase
-    .from('workspaces')
-    .update({
-      locked_by: null,
-      locked_by_email: null,
-      locked_at: null,
-      force_takeover_by: null,
-      force_takeover_at: null,
-    })
-    .eq('id', id)
-    .eq('locked_by', currentUid)
-    .select('id');
-  lockLog('releaseLockFor', { id, cleared: data?.length ?? 0, error: error?.message });
+  await quietly(backend.releaseLock(id), undefined);
+  lockLog('releaseLockFor', { id });
 }
 
 /** Release the currently-open project's lock if we hold it. */
@@ -312,11 +257,7 @@ async function editorTick() {
 
   // Still ours and active: keep the lease fresh. A live tab heartbeats every
   // tick; a closed/crashed tab stops, so the lock goes stale within ABANDONED_MS.
-  await supabase
-    .from('workspaces')
-    .update({ locked_at: nowIso() })
-    .eq('id', currentId)
-    .eq('locked_by', currentUid);
+  await quietly(backend.heartbeatLock(currentId), undefined);
 }
 
 function stopLockPoll() {
@@ -377,11 +318,6 @@ function teardownLockTimers() {
   detachActivityListeners();
 }
 
-async function currentUser(): Promise<{ id: string | null; email: string | null }> {
-  const { data } = await supabase.auth.getUser();
-  return { id: data.user?.id ?? null, email: data.user?.email ?? null };
-}
-
 // Best-effort lock release if the tab is closed/navigated away. The ABANDONED_MS
 // staleness backstop covers the case where this doesn't complete in time.
 // (Deliberately NOT on visibilitychange — that fires on harmless tab switches.)
@@ -394,44 +330,18 @@ if (typeof window !== 'undefined') {
 }
 
 // --- public API --------------------------------------------------------------
-const META_COLS = 'id, name, version, updated_at, updated_by, created_by, locked_by, locked_by_email, locked_at';
-
-export async function listWorkspaces(): Promise<WorkspaceMeta[]> {
-  const { data, error } = await supabase
-    .from('workspaces')
-    .select(META_COLS)
-    .order('updated_at', { ascending: false });
-  if (error) throw new Error(error.message);
-  return (data ?? []) as WorkspaceMeta[];
+export function listWorkspaces(): Promise<WorkspaceMeta[]> {
+  return backend.listWorkspaces();
 }
 
-export async function createWorkspace(name: string, data?: WorkspaceData): Promise<WorkspaceMeta> {
-  const uid = (await currentUser()).id;
-  const { data: row, error } = await supabase
-    .from('workspaces')
-    .insert({
-      name,
-      data: data ?? createFreshWorkspaceData(),
-      schema_version: STORE_VERSION,
-      version: 1,
-      created_by: uid,
-      updated_by: uid,
-    })
-    .select(META_COLS)
-    .single();
-  if (error) throw new Error(error.message);
-  return row as WorkspaceMeta;
+export function createWorkspace(name: string, data?: WorkspaceData): Promise<WorkspaceMeta> {
+  return backend.createWorkspace(name, data ?? createFreshWorkspaceData(), STORE_VERSION);
 }
 
 export async function renameWorkspace(id: string, name: string): Promise<void> {
   const trimmed = name.trim();
   if (!trimmed) throw new Error('Name cannot be empty');
-  const uid = currentUid ?? (await currentUser()).id;
-  const { error } = await supabase
-    .from('workspaces')
-    .update({ name: trimmed, updated_by: uid })
-    .eq('id', id);
-  if (error) throw new Error(error.message);
+  await backend.renameWorkspace(id, trimmed);
   if (useWorkspaceSession.getState().currentId === id) {
     setSession({ currentName: trimmed });
   }
@@ -449,12 +359,8 @@ export async function openWorkspace(id: string): Promise<void> {
   teardownLockTimers();
   stopAutosave();
 
-  const { data: row, error } = await supabase.from('workspaces').select('*').eq('id', id).single();
-  if (error || !row) throw new Error(error?.message ?? 'Workspace not found');
-
-  const { id: uid, email } = await currentUser();
-  currentUid = uid;
-  currentEmail = email;
+  const row = await backend.getWorkspace(id);
+  currentUid = (await backend.auth.getUser())?.id ?? null;
 
   // Hydrate the store BEFORE subscribing, so the load itself doesn't trigger a save.
   useMenuStore.getState().hydrateWorkspace(row.data, row.schema_version ?? STORE_VERSION);
@@ -469,7 +375,7 @@ export async function openWorkspace(id: string): Promise<void> {
   });
   sessionStorage.setItem(CURRENT_KEY, row.id);
 
-  const won = uid ? await claimLock(row.id, uid, email) : false;
+  const won = currentUid ? await claimLock(row.id) : false;
   if (won) {
     becomeEditor();
   } else {
@@ -482,7 +388,7 @@ export async function takeOver(): Promise<void> {
   const { currentId, canTakeOver } = useWorkspaceSession.getState();
   if (!currentId || !canTakeOver || !currentUid) return;
   lockLog('takeOver:start', { currentId });
-  const won = await claimLock(currentId, currentUid, currentEmail);
+  const won = await claimLock(currentId);
   if (!won) {
     await lockPoll();
     toast.error('Someone else just started editing — try again.');
@@ -498,10 +404,12 @@ export async function forceTakeOver(): Promise<void> {
   if (!currentId || !currentUid) return;
   lockLog('forceTakeOver:start', { currentId });
 
-  const { error } = await supabase.rpc('request_force_takeover', { p_workspace: currentId });
-  if (error) {
-    lockLog('forceTakeOver:rpc-error', { error: error.message });
-    toast.error(`Force take over failed: ${error.message}`);
+  try {
+    await backend.requestForceTakeover(currentId);
+  } catch (e) {
+    const message = (e as Error).message;
+    lockLog('forceTakeOver:rpc-error', { error: message });
+    toast.error(`Force take over failed: ${message}`);
     return;
   }
 
@@ -518,22 +426,12 @@ export async function forceTakeOver(): Promise<void> {
   }
   lockLog('forceTakeOver:waited', { freed });
 
-  let won = await claimLock(currentId, currentUid, currentEmail);
+  let won = await claimLock(currentId);
   if (!won) {
     lockLog('forceTakeOver:override');
     // Editor never released (tab closed/offline). Override — their last autosave
     // was at most ~1.5s ago, so little to nothing is lost.
-    const { error: overrideErr } = await supabase
-      .from('workspaces')
-      .update({
-        locked_by: currentUid,
-        locked_by_email: currentEmail,
-        locked_at: nowIso(),
-        force_takeover_by: null,
-        force_takeover_at: null,
-      })
-      .eq('id', currentId);
-    won = !overrideErr;
+    won = await quietly(backend.forceClaimLock(currentId).then(() => true), false);
   }
   if (!won) {
     toast.error('Could not take over — please try again.');
@@ -581,8 +479,7 @@ export async function leaveWorkspace(): Promise<void> {
 }
 
 export async function deleteWorkspace(id: string): Promise<void> {
-  const { error } = await supabase.from('workspaces').delete().eq('id', id);
-  if (error) throw new Error(error.message);
+  await backend.deleteWorkspace(id);
   if (useWorkspaceSession.getState().currentId === id) closeWorkspace();
 }
 
@@ -594,20 +491,16 @@ export async function saveNow(): Promise<void> {
   const data = useMenuStore.getState().serializeWorkspace();
 
   // Optimistic concurrency: only succeeds if the row is still at the version we loaded.
-  const { data: rows, error } = await supabase
-    .from('workspaces')
-    .update({ data, schema_version: STORE_VERSION, version: version + 1, updated_by: currentUid })
-    .eq('id', currentId)
-    .eq('version', version)
-    .select('version');
-
-  if (error) {
+  let saved: number | null;
+  try {
+    saved = await backend.saveWorkspace(currentId, version, data, STORE_VERSION);
+  } catch (e) {
     setSession({ status: 'error' });
-    toast.error(`Save failed: ${error.message}`);
+    toast.error(`Save failed: ${(e as Error).message}`);
     return;
   }
 
-  if (!rows || rows.length === 0) {
+  if (saved === null) {
     // Version moved underneath us — should be rare under the single-editor lock.
     setSession({ status: 'conflict' });
     toast.error('This project changed in another window.', {
@@ -619,23 +512,19 @@ export async function saveNow(): Promise<void> {
     return;
   }
 
-  setSession({ version: rows[0].version as number, status: 'saved' });
+  setSession({ version: saved, status: 'saved' });
 }
 
 /** Discard the version guard and force the local state to win the conflict. */
 export async function overwriteConflict(): Promise<void> {
   const { currentId } = useWorkspaceSession.getState();
   if (!currentId) return;
-  const { data: latest, error } = await supabase
-    .from('workspaces')
-    .select('version')
-    .eq('id', currentId)
-    .single();
-  if (error || !latest) {
+  const latest = await quietly(backend.getWorkspaceVersion(currentId), null);
+  if (latest === null) {
     toast.error('Could not overwrite — please reload.');
     return;
   }
   // Adopt the latest version so the guarded saveNow() will match.
-  setSession({ version: latest.version as number });
+  setSession({ version: latest });
   await saveNow();
 }
