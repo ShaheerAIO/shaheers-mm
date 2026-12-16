@@ -1,4 +1,5 @@
 import { useRef, useState, useEffect } from 'react';
+import { findNameLengthProblems } from '@/lib/exportNameChecks';
 import { useMenuStore } from '@/store/menuStore';
 import { cn } from '@/lib/utils';
 import { parseExcelFile } from '@/lib/excelParser';
@@ -215,6 +216,14 @@ export function TopBar() {
       const more = missingStations.length > 5 ? ` and ${missingStations.length - 5} more` : '';
       toast.error('Cannot export: items missing a station', {
         description: `Assign a station to: ${names}${more}.`,
+      });
+      return;
+    }
+    const nameProblems = findNameLengthProblems(data);
+    if (nameProblems.length > 0) {
+      const more = nameProblems.length > 5 ? ` and ${nameProblems.length - 5} more` : '';
+      toast.error('Cannot export: names the POS would reject', {
+        description: `${nameProblems.slice(0, 5).join('; ')}${more}`,
       });
       return;
     }

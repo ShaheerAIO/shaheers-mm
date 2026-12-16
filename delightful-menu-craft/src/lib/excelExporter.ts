@@ -5,6 +5,7 @@ import type {
   Category,
   Item,
   Modifier,
+  ModifierGroup,
   ModifierOption,
   ModifierModifierOption,
   Allergen,
@@ -53,21 +54,22 @@ const HEADERS = {
     'onlineImage', 'landscapeImage', 'thirdPartyImage', 'kioskItemImage', 'itemPrice',
     'taxLinkedWithParentSetting', 'calculatePricesWithTaxIncluded', 'takeoutException',
     'stockStatus', 'stockValue', 'orderQuantityLimit', 'minLimit', 'maxLimit', 'noMaxLimit',
-    'stationIds', 'preparationTime', 'calories', 'tagIds', 'inheritTagsFromCategory',
+    'stationIds', 'directToKdx', 'preparationTime', 'calories', 'tagIds', 'inheritTagsFromCategory',
     'saleCategory', 'saleCategoryId', 'allergenIds', 'inheritModifiersFromCategory', 'addonIds', 'isSpecialRequest',
-    'doordashPrice', 'uberEatsPrice', 'grubHubPrice', 'customTaxId', 'settingId', 'visibility',
+    'customTaxId', 'settingId', 'isServeColdExempted', 'visibility',
   ],
   ITEM_MODIFIERS: ['itemId', 'modifierId', 'sortOrder'],
   CATEGORY_MODIFIER_GROUPS: ['categoryId', 'modifierGroupId', 'sortOrder'],
   CATEGORY_MODIFIERS: ['categoryId', 'modifierId', 'sortOrder'],
   CATEGORY_ITEMS: ['id', 'categoryId', 'itemId', 'sortOrder'],
   ITEM_MODIFIER_GROUP: ['itemId', 'modifierGroupId', 'sortOrder'],
-  MODIFIER_GROUP: ['id', 'groupName', 'posDisplayName', 'onPrem', 'offPrem', 'modifierIds'],
+  MODIFIER_GROUP: ['id', 'groupName', 'posDisplayName', 'visibility', 'modifierIds'],
   MODIFIER: [
     'id', 'modifierName', 'posDisplayName', 'isNested', 'addNested', 'modifierOptionPriceType',
     'isOptional', 'canGuestSelectMoreModifiers', 'multiSelect', 'limitIndividualModifierSelection',
     'minSelector', 'maxSelector', 'noMaxSelection', 'prefix', 'pizzaSelection', 'stockStatus',
-    'price', 'onPrem', 'offPrem', 'parentModifierId', 'isSizeModifier', 'modType',
+    'price', 'visibility', 'parentModifierId', 'isSizeModifier', 'modType',
+    'isWholeDynamicPricingEnabled', 'sortOrder',
   ],
   MODIFIER_OPTION: ['id', 'optionName', 'posDisplayName', 'price', 'isStockAvailable', 'isSizeModifier'],
   MODIFIER_MODIFIER_OPTIONS: ['modifierId', 'modifierOptionId', 'isDefaultSelected', 'maxLimit', 'optionDisplayName', 'sortOrder'],
@@ -126,11 +128,24 @@ const buildSettings = (data: ExcelMenuData): SettingMaps => {
 // (Sheets whose object keys already match the POS columns use createSheet directly.)
 // ---------------------------------------------------------------------------
 
+// The POS validator only allows group tokens / its own channels in `visibility`;
+// `MenuBoard` is rejected (V1), so drop it and blank the cell if nothing remains.
+const serializeExportVisibility = (entity: Parameters<typeof serializeVisibility>[0]): string => {
+  const raw = serializeVisibility(entity);
+  if (!raw) return '';
+  try {
+    const tokens = (JSON.parse(raw) as unknown[]).filter((t) => t !== 'MenuBoard');
+    return tokens.length > 0 ? JSON.stringify(tokens) : '';
+  } catch {
+    return raw;
+  }
+};
+
 const buildMenuRows = (menus: Menu[], sid: Map<number, number>) =>
   menus.map((m) => ({
     id: m.id, menuName: m.menuName, posDisplayName: m.posDisplayName,
     posButtonColor: snapToMenuColor(m.posButtonColor), picture: m.picture, sortOrder: m.sortOrder,
-    settingId: sid.get(m.id) ?? '', visibility: serializeVisibility(m),
+    settingId: sid.get(m.id) ?? '', visibility: serializeExportVisibility(m),
   }));
 
 // The real POS importer resolves parentCategoryId in a single top-down pass,
@@ -162,13 +177,27 @@ const sortCategoriesParentFirst = (cats: Category[]): Category[] => {
   return out;
 };
 
-const buildCategoryRows = (cats: Category[], sid: Map<number, number>) =>
-  cats.map((c) => ({
+// Top-level categories must have a blank sortOrder (C6); subcategories need one
+// (C7) — numbered 1..n within each parent in the given (parent-first) order.
+// A parent that isn't exported makes the category a root.
+const buildCategoryRows = (cats: Category[], sid: Map<number, number>) => {
+  const ids = new Set(cats.map((c) => c.id));
+  const nextInParent = new Map<number, number>();
+  return cats.map((c) => {
+    const parentId = c.parentCategoryId && ids.has(c.parentCategoryId) ? c.parentCategoryId : null;
+    let sortOrder: number | '' = '';
+    if (parentId !== null) {
+      sortOrder = (nextInParent.get(parentId) ?? 0) + 1;
+      nextInParent.set(parentId, sortOrder);
+    }
+    return { c, parentId, sortOrder };
+  }).map(({ c, parentId, sortOrder }) => ({
     id: c.id, categoryName: c.categoryName, posDisplayName: c.posDisplayName,
     kdsDisplayName: c.kdsDisplayName, color: snapToCategoryColor(c.color), image: c.image, kioskImage: c.kioskImage,
-    parentCategoryId: c.parentCategoryId ?? '', tagIds: c.tagIds, menuIds: c.menuIds,
-    sortOrder: c.sortOrder, settingId: sid.get(c.id) ?? '', visibility: serializeVisibility(c),
+    parentCategoryId: parentId ?? '', tagIds: c.tagIds, menuIds: c.menuIds,
+    sortOrder, settingId: sid.get(c.id) ?? '', visibility: serializeExportVisibility(c),
   }));
+};
 
 const buildItemRows = (
   items: Item[],
@@ -186,7 +215,7 @@ const buildItemRows = (
       itemPrice: i.itemPrice, taxLinkedWithParentSetting: i.taxLinkedWithParentSetting,
       calculatePricesWithTaxIncluded: i.calculatePricesWithTaxIncluded, takeoutException: i.takeoutException,
       stockStatus: i.stockStatus, stockValue: i.stockValue, orderQuantityLimit: i.orderQuantityLimit,
-      minLimit: i.minLimit, maxLimit: i.maxLimit || '', noMaxLimit: i.noMaxLimit, stationIds: i.stationIds,
+      minLimit: i.minLimit, maxLimit: i.maxLimit || '', noMaxLimit: i.noMaxLimit, stationIds: i.stationIds, directToKdx: false,
       preparationTime: i.preparationTime, calories: i.calories, tagIds: i.tagIds,
       inheritTagsFromCategory: i.inheritTagsFromCategory,
       saleCategory: sc.name, saleCategoryId: sc.id,
@@ -194,13 +223,22 @@ const buildItemRows = (
       // Special Instructions is on unless the operator turned it off; a blank cell
       // would fail POS validation.
       addonIds: i.addonIds, isSpecialRequest: i.isSpecialRequest ?? true,
-      // 3PO prices: blank (null) when unset, matching real POS files.
-      doordashPrice: i.doordashPrice || '', uberEatsPrice: i.uberEatsPrice || '', grubHubPrice: i.grubHubPrice || '',
       // customTaxId: undefined when standard rate → absent cell (createSheet drops null/undefined).
       customTaxId: i.customTaxId ?? null,
-      settingId: sid.get(i.id) ?? '', visibility: serializeVisibility(i),
+      settingId: sid.get(i.id) ?? '', isServeColdExempted: false,
+      visibility: serializeExportVisibility(i),
     };
   });
+
+const buildModifierGroupRows = (groups: ModifierGroup[]) =>
+  groups.map((g) => ({
+    id: g.id, groupName: g.groupName, posDisplayName: g.posDisplayName,
+    visibility: JSON.stringify([
+      ...(g.onPrem !== false ? ['OnPrem'] : []),
+      ...(g.offPrem !== false ? ['OffPrem'] : []),
+    ]).replace(/^\[\]$/, ''),
+    modifierIds: g.modifierIds,
+  }));
 
 //Move nested modifiers below their parent modifiers, since the excel imports items in order. This ensures each parent modifier is inserted before its children, preventing foreign key constraint errors.
 const sortModifiersParentFirst = (mods: Modifier[], nesting: ModifierNesting): Modifier[] => {
@@ -209,8 +247,27 @@ const sortModifiersParentFirst = (mods: Modifier[], nesting: ModifierNesting): M
   return [...mods].sort((a, b) => Number(hasParent(a)) - Number(hasParent(b)));
 };
 
-const buildModifierRows = (mods: Modifier[], nesting: ModifierNesting) =>
-  mods.map((m) => {
+const buildModifierRows = (mods: Modifier[], nesting: ModifierNesting, allMods: readonly Modifier[]) => {
+  // 1-based position of each child among its parent's children, in the same
+  // order buildModifierNesting resolved them (parent's modifierIds list, else
+  // the modifiers pointing at it via parentModifierId).
+  const position = new Map<number, number>();
+  const ids = new Set(allMods.map((x) => x.id));
+  for (const p of allMods) {
+    const listed = String(p.modifierIds || '').split(',').map((s) => parseInt(s.trim(), 10))
+      .filter((n) => !isNaN(n) && n > 0 && n !== p.id && ids.has(n));
+    const children = listed.length > 0
+      ? listed
+      : allMods.filter((c) => c.id !== p.id && c.parentModifierId === p.id).map((c) => c.id);
+    let pos = 0;
+    for (const cid of children) {
+      if (nesting.childToParent.get(cid) !== p.id) continue;
+      pos += 1;
+      if (!position.has(cid)) position.set(cid, pos);
+    }
+  }
+  const childPosition = (id: number) => position.get(id) ?? 1;
+  return mods.map((m) => {
     // A nested child modifier is one attached under an addNested parent.
     const isNestedChild = nesting.nestedIds.has(m.id);
     // modType is required by the POS importer; fall back when blank (e.g. nested
@@ -224,16 +281,21 @@ const buildModifierRows = (mods: Modifier[], nesting: ModifierNesting) =>
       : baseModType;
     const isOptional = modType !== 'Required';
     const isParent = m.addNested || nesting.parentIds.has(m.id);
-    // Parent modifiers: when No Max Limit is on, min/max are 1/1 and
-    // noMaxSelection carries the "unlimited" meaning. Everything else exports the
-    // values modifierSelectionRules settled on. POS rule: minSelector must be 0
+    // Parent modifiers (M21-M23): optional => min 0; required => whole min in
+    // [1, max]; max a whole number >= max(min, 1). When No Max Limit is on, max is
+    // 1 and noMaxSelection carries the "unlimited" meaning. Non-parents export the
+    // values modifierSelectionRules settled on; POS rule: minSelector must be 0
     // when a non-parent modifier is optional. Nested children keep their
     // configured min — it drives their required/optional status.
+    // M24: a parent's max can't exceed its number of nested children.
+    const childCount = [...nesting.childToParent.values()].filter((pid) => pid === m.id).length;
+    const parentMax = m.noMaxSelection ? 1 : Math.max(1, Math.min(Math.floor(m.maxSelector) || 1, childCount));
+    const parentMin = isOptional ? 0 : Math.min(Math.max(1, Math.floor(m.minSelector) || 1), parentMax);
     const minSelector = isParent
-      ? (m.noMaxSelection ? 1 : m.minSelector)
+      ? parentMin
       : (isOptional && !isNestedChild ? 0 : m.minSelector);
     // POS rule: a modifier's max selection must be >= 1 — the POS silently drops one exported with max 0.
-    const maxSelector = isParent && m.noMaxSelection ? 1 : Math.max(1, m.maxSelector);
+    const maxSelector = isParent ? parentMax : Math.max(1, m.maxSelector);
     // Individual limits only exist alongside Quantity (this app's canGuestSelectMoreModifiers).
     const limitIndividual = !m.addNested && m.canGuestSelectMoreModifiers && m.limitIndividualModifierSelection;
     return {
@@ -256,14 +318,20 @@ const buildModifierRows = (mods: Modifier[], nesting: ModifierNesting) =>
       limitIndividualModifierSelection: limitIndividual,
       minSelector, maxSelector,
       noMaxSelection: m.noMaxSelection,
-      prefix: m.prefix, pizzaSelection: m.pizzaSelection, stockStatus: true,
-      price: m.price, onPrem: m.onPrem, offPrem: m.offPrem,
+      prefix: m.prefix, pizzaSelection: isNestedChild ? false : m.pizzaSelection, stockStatus: true,
+      price: isParent ? 0 : m.price,
+      // Nested children must have blank visibility (M1).
+      visibility: isNestedChild ? '' : serializeExportVisibility(m),
       // Nested modifiers must reference their parent; top-level ones must not,
       // even when a stale parentModifierId is still stored on them.
       parentModifierId: nesting.childToParent.get(m.id) ?? '',
       isSizeModifier: m.isSizeModifier, modType,
+      isWholeDynamicPricingEnabled: false,
+      // Nested children need a 1-based position among their parent's children (M4).
+      sortOrder: isNestedChild ? childPosition(m.id) : '',
     };
   });
+};
 
 // POS keeps option surcharge on the Modifier Option `price` column; the app
 // stores it on the join's `maxLimit`. Map each option to its surcharge.
@@ -387,6 +455,7 @@ const buildWorkbook = (data: ExcelMenuData): XLSX.WorkBook => {
   const { settings, menuSid, catSid, itemSid } = buildSettings(data);
   const optionPriceMap = buildOptionPriceMap(data.modifierModifierOptions);
   const nesting = buildModifierNesting(data.modifiers);
+  const addNestedIds = new Set(data.modifiers.filter((m) => m.addNested).map((m) => m.id));
 
   const append = <T extends object>(rows: readonly T[], headers: string[], name: string) =>
     XLSX.utils.book_append_sheet(workbook, createSheet(rows, headers), name);
@@ -436,15 +505,19 @@ const buildWorkbook = (data: ExcelMenuData): XLSX.WorkBook => {
   const categoryItems = data.categoryItems.map((ci, i) => ({ ...ci, id: i + 1 }));
   append(categoryItems, HEADERS.CATEGORY_ITEMS, SHEET_NAMES.CATEGORY_ITEMS);
   append(data.itemModifierGroups, HEADERS.ITEM_MODIFIER_GROUP, SHEET_NAMES.ITEM_MODIFIER_GROUP);
-  append(data.modifierGroups, HEADERS.MODIFIER_GROUP, SHEET_NAMES.MODIFIER_GROUP);
+  append(buildModifierGroupRows(data.modifierGroups), HEADERS.MODIFIER_GROUP, SHEET_NAMES.MODIFIER_GROUP);
   append(
-    buildModifierRows(sortModifiersParentFirst(data.modifiers, nesting), nesting),
+    buildModifierRows(sortModifiersParentFirst(data.modifiers, nesting), nesting, data.modifiers),
     HEADERS.MODIFIER,
     SHEET_NAMES.MODIFIER,
   );
   append(buildModifierOptionRows(data.modifierOptions, optionPriceMap), HEADERS.MODIFIER_OPTION, SHEET_NAMES.MODIFIER_OPTION);
   append(
-    renumberSortOrder(buildModifierModifierOptionRows(data.modifierModifierOptions, data.modifiers), (r) => r.modifierId),
+    renumberSortOrder(buildModifierModifierOptionRows(
+      // M10: parent (nested-container) modifiers carry no option rows.
+      data.modifierModifierOptions.filter((j) => !nesting.parentIds.has(j.modifierId) && !addNestedIds.has(j.modifierId)),
+      data.modifiers,
+    ), (r) => r.modifierId),
     HEADERS.MODIFIER_MODIFIER_OPTIONS, SHEET_NAMES.MODIFIER_MODIFIER_OPTIONS,
   );
   append(buildAllergenRows(data.allergens), HEADERS.ALLERGEN, SHEET_NAMES.ALLERGEN);
