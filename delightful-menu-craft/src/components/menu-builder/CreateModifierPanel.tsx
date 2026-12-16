@@ -23,6 +23,7 @@ import { formatModifierForSelect, formatModifierOptionForSelect } from '@/lib/mo
 import { resolveOptionPrice } from '@/lib/optionPriceScope';
 import { parseBulkOptionNames } from '@/lib/bulkOptionNames';
 import { modifierSelectionCeiling } from '@/lib/posPricing';
+import { describeMaxRange, getSelectionBounds, isValidIndividualLimit, resolveMax, resolveMin } from '@/lib/modifierSelectionRules';
 import { useClearableIntInput } from '@/hooks/useClearableIntInput';
 import { NumberStepperInput } from '@/components/ui/number-stepper-input';
 import { PriceStepperInput } from '@/components/ui/price-stepper-input';
@@ -57,7 +58,7 @@ type OptionDraft = {
   posDisplayName: string;
   price: number;
   isDefaultSelected: boolean;
-  maxQtyPerOption: number; // 1 = once, 0 = unlimited, N = up to N
+  maxQtyPerOption: number; // per-option limit, used while Individual is on
   /** Serialized ThreePoPricing; undefined = every platform inherits the price. */
   threePoPricing?: string;
 } & (
@@ -121,6 +122,7 @@ export function CreateModifierPanel({ itemId }: CreateModifierPanelProps) {
   const [modifierOptionPriceType, setModifierOptionPriceType] = useState('Individual');
   const [multiSelect, setMultiSelect] = useState(false);
   const [canGuestSelectMoreModifiers, setCanGuestSelectMoreModifiers] = useState(false);
+  const [limitIndividual, setLimitIndividual] = useState(false);
 
   // Modifier type mode — mutually exclusive
   type ModifierMode = 'flat' | 'nested';
@@ -176,15 +178,17 @@ export function CreateModifierPanel({ itemId }: CreateModifierPanelProps) {
     }
   }, [bulkFromLibraryOpen]);
 
-  // Sync minSelector with selection type: Required/Select one force a minimum
-  // of 1; every other type (including reverting back to optional) resets to 0.
+  // Sync minSelector with selection type for nested containers: Required/Select
+  // one force a minimum of 1; every other type resets to 0. Flat modifiers get
+  // this from the selection-bounds effect further down.
   useEffect(() => {
+    if (modifierMode !== 'nested') return;
     if (isOptional === 'Required' || isOptional === 'Select one') {
       if (minSelector === 0) setMinSelector(1);
     } else if (minSelector !== 0) {
       setMinSelector(0);
     }
-  }, [isOptional]);
+  }, [isOptional, modifierMode]);
 
   useEffect(() => {
     if (posDisplayMode === 'match_modifier') {
@@ -458,7 +462,7 @@ export function CreateModifierPanel({ itemId }: CreateModifierPanelProps) {
       modifierOptionPriceType,
       canGuestSelectMoreModifiers,
       multiSelect,
-      limitIndividualModifierSelection: options.some(o => o.maxQtyPerOption !== 1),
+      limitIndividualModifierSelection: modifierMode === 'flat' && canGuestSelectMoreModifiers && limitIndividual,
       prefix: prefix.trim(),
       pizzaSelection,
       price: 0,
@@ -632,6 +636,7 @@ export function CreateModifierPanel({ itemId }: CreateModifierPanelProps) {
     setModifierOptionPriceType('Individual');
     setMultiSelect(false);
     setCanGuestSelectMoreModifiers(false);
+    setLimitIndividual(false);
     setOptions([]);
     setNestedModifierIds([]);
     setModifierMode('flat');
@@ -655,36 +660,85 @@ export function CreateModifierPanel({ itemId }: CreateModifierPanelProps) {
   // sub-modifiers).
   const availableOptionCount = modifierMode === 'flat' ? options.length : nestedModifierIds.length;
 
-  // Dynamic Max SELECTION ceiling from the selection toggles. When guests may
-  // repeat the same option, the cap is the sum of per-option limits (or ∞), so
-  // it can legitimately exceed the number of distinct options — do NOT clamp to
-  // the option/sub-modifier count. Nested sub-modifiers carry no per-option
-  // limit, so their ceiling is driven purely by multiSelect/repeat.
-  const selectionCeiling = modifierSelectionCeiling({
-    multiSelect,
-    allowRepeat: canGuestSelectMoreModifiers,
-    limitPerOption: modifierMode === 'flat' && options.some(o => o.maxQtyPerOption !== 1),
-    optionCount: availableOptionCount,
-    perOptionLimits: modifierMode === 'flat' ? options.map(o => o.maxQtyPerOption) : [],
-  });
+  // Parent (nested-container) modifiers: Max is capped by the number of
+  // sub-modifiers the selection toggles allow.
+  const isNestedMode = modifierMode === 'nested';
+  const selectionCeiling = isNestedMode
+    ? modifierSelectionCeiling({
+        multiSelect,
+        allowRepeat: canGuestSelectMoreModifiers,
+        limitPerOption: false,
+        optionCount: availableOptionCount,
+        perOptionLimits: [],
+      })
+    : Infinity;
   const maxSelectorCeiling = isFinite(selectionCeiling) ? selectionCeiling : Infinity;
 
-  // Keep Max SELECTION from silently exceeding the computed ceiling as options
-  // or sub-modifiers are added or removed.
   useEffect(() => {
-    if (noMaxSelection || !isFinite(selectionCeiling) || availableOptionCount === 0) return;
+    if (!isNestedMode || noMaxSelection || !isFinite(selectionCeiling) || availableOptionCount === 0) return;
     setMaxSelector((v) => Math.min(v, selectionCeiling));
-  }, [selectionCeiling, availableOptionCount, noMaxSelection]);
+  }, [isNestedMode, selectionCeiling, availableOptionCount, noMaxSelection]);
+
+  // Flat modifiers follow modifierSelectionRules (Multiple / Quantity /
+  // Individual / No Max).
+  const individualOn = canGuestSelectMoreModifiers && limitIndividual;
+  const selectionBounds = isNestedMode
+    ? null
+    : getSelectionBounds(
+        {
+          multiSelect,
+          canGuestSelectMoreModifiers,
+          limitIndividualModifierSelection: individualOn,
+          noMaxSelection,
+        },
+        {
+          requirement: isOptionalType ? 'optional' : 'required',
+          optionCount: options.length,
+          optionLimits: options.map((o) => o.maxQtyPerOption),
+        },
+      );
+
+  // Keep the flat form inside its bounds as toggles, Selection Type, options or
+  // per-option limits change.
+  useEffect(() => {
+    if (!selectionBounds) return;
+    if (!canGuestSelectMoreModifiers && limitIndividual) setLimitIndividual(false);
+    if (!selectionBounds.noMaxAvailable && noMaxSelection) {
+      setNoMaxSelection(false);
+      return;
+    }
+    const max = resolveMax(maxSelector, noMaxSelection, selectionBounds);
+    const min = resolveMin(minSelector, max, selectionBounds);
+    if (max !== maxSelector) setMaxSelector(max);
+    if (min !== minSelector) setMinSelector(min);
+  });
 
   const minSelectorField = useClearableIntInput(minSelector, (parsed) => {
+    if (selectionBounds) {
+      setMinSelector(resolveMin(parsed, maxSelector, selectionBounds));
+      return;
+    }
     const isRequired = isOptional === 'Required' || isOptional === 'Select one';
     const floor = isRequired ? 1 : 0;
     setMinSelector(Math.max(floor, Math.min(parsed, noMaxSelection ? Infinity : maxSelector)));
   });
   const maxSelectorField = useClearableIntInput(maxSelector, (parsed) => {
+    if (selectionBounds) {
+      // Raising Max to Min keeps the Min ≤ Max ordering.
+      setMaxSelector(resolveMax(Math.max(parsed, minSelector), false, selectionBounds));
+      return;
+    }
     // Max selection must be >= 1 — the POS drops a modifier exported with max 0.
     setMaxSelector(Math.min(maxSelectorCeiling, Math.max(parsed, minSelector, 1)));
   });
+
+  const handleIndividualChange = (checked: boolean) => {
+    // Every option needs a limit ≥ 1 while Individual is on.
+    if (checked) {
+      setOptions((opts) => opts.map((o) => (isValidIndividualLimit(o.maxQtyPerOption) ? o : { ...o, maxQtyPerOption: 1 })));
+    }
+    setLimitIndividual(checked);
+  };
 
   return (
     <div className="flex flex-col h-full">
@@ -907,35 +961,34 @@ export function CreateModifierPanel({ itemId }: CreateModifierPanelProps) {
                         className="input-field text-xs h-7 flex-1 min-w-0"
                         aria-label={`Display name for ${option.optionName}`}
                       />
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        <NumberStepperInput
-                          inputMode="numeric"
-                          value={option.maxQtyPerOption}
-                          onFocus={(e) => e.target.select()}
-                          onChange={(e) =>
-                            setOptions(opts => opts.map(o =>
-                              o.id === option.id
-                                ? { ...o, maxQtyPerOption: Math.max(0, parseInt(e.target.value, 10) || 0) }
-                                : o
-                            ))
-                          }
-                          onStep={(delta) =>
-                            setOptions(opts => opts.map(o =>
-                              o.id === option.id
-                                ? { ...o, maxQtyPerOption: Math.max(0, o.maxQtyPerOption + delta) }
-                                : o
-                            ))
-                          }
-                          prefix={<span className="text-[10px] text-muted-foreground shrink-0">Qty</span>}
-                          wrapperClassName="w-[4.75rem] h-7"
-                          className="text-sm"
-                          title="Max times a guest can select this option (0 = unlimited)"
-                          aria-label={`Max quantity for ${option.optionName}`}
-                        />
-                        {option.maxQtyPerOption === 0 && (
-                          <span className="text-[10px] text-primary font-semibold">∞</span>
-                        )}
-                      </div>
+                      {selectionBounds?.individualActive && (
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <NumberStepperInput
+                            inputMode="numeric"
+                            value={option.maxQtyPerOption}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) =>
+                              setOptions(opts => opts.map(o =>
+                                o.id === option.id
+                                  ? { ...o, maxQtyPerOption: Math.max(1, parseInt(e.target.value, 10) || 1) }
+                                  : o
+                              ))
+                            }
+                            onStep={(delta) =>
+                              setOptions(opts => opts.map(o =>
+                                o.id === option.id
+                                  ? { ...o, maxQtyPerOption: Math.max(1, o.maxQtyPerOption + delta) }
+                                  : o
+                              ))
+                            }
+                            prefix={<span className="text-[10px] text-muted-foreground shrink-0">Qty</span>}
+                            wrapperClassName="w-[4.75rem] h-7"
+                            className="text-sm"
+                            title="Max times a guest can select this option"
+                            aria-label={`Max quantity for ${option.optionName}`}
+                          />
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-2 flex-wrap">
                       {isNoCharge ? (
@@ -1172,6 +1225,11 @@ export function CreateModifierPanel({ itemId }: CreateModifierPanelProps) {
                 <div className="text-xs text-muted-foreground">
                   Min: {minSelector} / Max: {noMaxSelection ? '∞' : maxSelector}
                 </div>
+                {selectionBounds && !selectionBounds.limitsVisible ? (
+                  <p className="text-xs text-muted-foreground">
+                    Guest picks one option. Turn on multiple selections or repeats to set limits.
+                  </p>
+                ) : (
                 <div className="space-y-1">
                   <div className="flex items-end gap-2 flex-wrap">
                     <div className="space-y-1 w-16 shrink-0">
@@ -1208,10 +1266,13 @@ export function CreateModifierPanel({ itemId }: CreateModifierPanelProps) {
                     </div>
                   </div>
                   <p className="text-[9px] text-muted-foreground leading-tight">Combination limit</p>
-                  {isFinite(selectionCeiling) && (
+                  {selectionBounds ? (
+                    <p className="text-[9px] text-muted-foreground leading-tight">{describeMaxRange(selectionBounds)}</p>
+                  ) : isFinite(selectionCeiling) && (
                     <p className="text-[9px] text-muted-foreground leading-tight">Max {selectionCeiling} selections</p>
                   )}
                 </div>
+                )}
                 <div className="grid grid-cols-2 gap-2">
                   <div className="space-y-1">
                     <Label className="section-header text-xs">Selection type</Label>
@@ -1281,6 +1342,25 @@ export function CreateModifierPanel({ itemId }: CreateModifierPanelProps) {
                   </Label>
                   <Switch id="canGuestSelectMoreModifiers" checked={canGuestSelectMoreModifiers} onCheckedChange={setCanGuestSelectMoreModifiers} />
                 </div>
+                {!isNestedMode && (
+                  <div className="flex items-center justify-between gap-2">
+                    <Label
+                      htmlFor="limitIndividualModifierSelection"
+                      title={canGuestSelectMoreModifiers
+                        ? 'Set how many times each option can be picked'
+                        : 'Needs “Allow same option more than once”'}
+                      className={cn('text-xs font-normal cursor-pointer', !canGuestSelectMoreModifiers && 'opacity-60')}
+                    >
+                      Limit each option
+                    </Label>
+                    <Switch
+                      id="limitIndividualModifierSelection"
+                      checked={individualOn}
+                      disabled={!canGuestSelectMoreModifiers}
+                      onCheckedChange={handleIndividualChange}
+                    />
+                  </div>
+                )}
               </div>
             </AccordionContent>
           </AccordionItem>

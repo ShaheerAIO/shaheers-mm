@@ -5,6 +5,7 @@ import { parseExcelFile } from '@/lib/excelParser';
 import { exportToExcel } from '@/lib/excelExporter';
 import { DEFAULT_MENU_COLOR } from '@/lib/posColors';
 import { defaultVisibility } from '@/lib/visibility';
+import { normalizeModifierSelections, summarizeSelectionFixes } from '@/lib/modifierSelectionRules';
 import { toast } from 'sonner';
 import { Upload, Download, FilePlus, Plus, Trash2, Pencil, ChevronDown, FolderOpen, LogOut, Check, Loader2, AlertTriangle, Moon, Sun } from 'lucide-react';
 import { useTheme } from 'next-themes';
@@ -186,7 +187,13 @@ export function TopBar() {
 
     try {
       const data = await parseExcelFile(file);
-      importData(data);
+      const selectionFixes = importData(data);
+      if (selectionFixes.length > 0) {
+        toast.warning(
+          `Fixed ${selectionFixes.length} modifier${selectionFixes.length === 1 ? '' : 's'} the POS would reject`,
+          { description: summarizeSelectionFixes(selectionFixes), duration: 15000 },
+        );
+      }
       console.log('Successfully imported Excel data');
     } catch (error) {
       console.error('Error importing Excel file:', error);
@@ -211,8 +218,25 @@ export function TopBar() {
       });
       return;
     }
+    const selection = normalizeModifierSelections(data.modifiers, data.modifierModifierOptions);
+    if (selection.report.length > 0) {
+      const { isReadOnly } = useMenuStore.getState();
+      if (!isReadOnly) {
+        useMenuStore.setState({
+          modifiers: selection.modifiers,
+          modifierModifierOptions: selection.modifierModifierOptions,
+        });
+      }
+      toast.warning(
+        `Fixed ${selection.report.length} modifier${selection.report.length === 1 ? '' : 's'} the POS would reject`,
+        { description: summarizeSelectionFixes(selection.report), duration: 15000 },
+      );
+    }
     const timestamp = new Date().toISOString().split('T')[0];
-    exportToExcel(data, `menu-data-${timestamp}.xlsx`);
+    exportToExcel(
+      { ...data, modifiers: selection.modifiers, modifierModifierOptions: selection.modifierModifierOptions },
+      `menu-data-${timestamp}.xlsx`,
+    );
   };
 
   return (

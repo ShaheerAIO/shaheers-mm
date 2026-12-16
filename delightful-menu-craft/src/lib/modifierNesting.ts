@@ -6,6 +6,8 @@ import type { Modifier } from '@/types/menu';
 export interface ModifierNesting {
   childToParent: Map<number, number>;
   nestedIds: Set<number>;
+  /** Modifiers that have at least one nested child. */
+  parentIds: Set<number>;
 }
 
 const parseIdList = (csv: string | undefined): number[] =>
@@ -29,5 +31,9 @@ export const buildModifierNesting = (mods: readonly Modifier[]): ModifierNesting
       : mods.filter((c) => c.id !== m.id && c.parentModifierId === m.id).map((c) => c.id);
     children.forEach((childId) => { if (!childToParent.has(childId)) childToParent.set(childId, m.id); });
   }
-  return { childToParent, nestedIds: new Set(childToParent.keys()) };
+  return {
+    childToParent,
+    nestedIds: new Set(childToParent.keys()),
+    parentIds: new Set(childToParent.values()),
+  };
 };

@@ -70,7 +70,7 @@ export function mapScraperToExcelData(data: ScraperMenuData): ExcelMenuData {
     id: num(m.id),
     menuName: str(m.menuName) || 'DoorDash Import',
     posDisplayName: str(m.posDisplayName) || str(m.menuName) || 'DoorDash Import',
-    posButtonColor: str(m.posButtonColor) || '#f97316',
+    posButtonColor: str(m.posButtonColor),
     picture: str(m.picture),
     sortOrder: num(m.sortOrder) || 1,
   }));

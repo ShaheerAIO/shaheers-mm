@@ -27,7 +27,7 @@ import type {
   OptionOverride,
   OptionOverridePatch,
 } from '@/types/menu';
-import { DEFAULT_MENU_COLOR } from '@/lib/posColors';
+import { DEFAULT_MENU_COLOR, snapToMenuColor, snapToCategoryColor } from '@/lib/posColors';
 import {
   DEFAULT_SALE_CATEGORY,
   DEFAULT_SALE_CATEGORY_ID,
@@ -37,6 +37,7 @@ import {
 } from '@/lib/saleCategories';
 import { resolveOptionPriceScope } from '@/lib/optionPriceScope';
 import { buildModifierNesting } from '@/lib/modifierNesting';
+import { normalizeModifierSelections, type ModifierSelectionFix } from '@/lib/modifierSelectionRules';
 import {
   applyOverridePatch,
   getItemModifierConfig,
@@ -146,7 +147,8 @@ interface MenuState {
   navigateToModifier: (modifierId: number) => void;
   
   // Actions - Import/Export
-  importData: (data: ExcelMenuData) => void;
+  /** Returns the modifiers whose selection settings were fixed to pass POS validation. */
+  importData: (data: ExcelMenuData) => ModifierSelectionFix[];
   exportData: () => ExcelMenuData;
   clearData: () => void;
   startFresh: () => void;
@@ -286,7 +288,8 @@ interface MenuState {
   // Actions - Bulk console (multi-entity cascade edits)
   bulkUpdateMenus: (ids: number[], transform: (menu: Menu) => Partial<Menu>) => void;
   bulkUpdateCategories: (ids: number[], transform: (category: Category) => Partial<Category>) => void;
-  bulkUpdateModifiers: (ids: number[], transform: (modifier: Modifier) => Partial<Modifier>) => void;
+  /** Returns the edited modifiers whose selection settings had to be adjusted. */
+  bulkUpdateModifiers: (ids: number[], transform: (modifier: Modifier) => Partial<Modifier>) => ModifierSelectionFix[];
   bulkUpdateModifierOptions: (ids: number[], transform: (option: ModifierOption) => Partial<ModifierOption>) => void;
   /** Update option-surcharge join rows; pairKeys are "modifierId:optionId". */
   bulkUpdateOptionJoins: (pairKeys: string[], transform: (mmo: ModifierModifierOption) => Partial<ModifierModifierOption>) => void;
@@ -413,7 +416,7 @@ const expandCategoryDescendants = (rootIds: number[], categories: Category[]): S
 };
 
 /** Current schema version. Bump + add a migration in runMigrations when the data shape changes. */
-export const STORE_VERSION = 24;
+export const STORE_VERSION = 25;
 
 /** The data fields that make up a saved workspace (everything except UI state). */
 export const WORKSPACE_DATA_KEYS = [
@@ -876,6 +879,23 @@ export function runMigrations(persisted: unknown, fromVersion: number): MenuStat
     if (!Array.isArray(state.itemModifierConfigs)) state.itemModifierConfigs = [];
   }
 
+  if (fromVersion < 25) {
+    // v15 left empty colors empty, and imports kept producing them. They export
+    // as blank cells, which the POS fills with off-palette greys.
+    if (Array.isArray(state.menus)) {
+      state.menus = (state.menus as Record<string, unknown>[]).map((m) => ({
+        ...m,
+        posButtonColor: snapToMenuColor(typeof m.posButtonColor === 'string' ? m.posButtonColor : ''),
+      }));
+    }
+    if (Array.isArray(state.categories)) {
+      state.categories = (state.categories as Record<string, unknown>[]).map((c) => ({
+        ...c,
+        color: snapToCategoryColor(typeof c.color === 'string' ? c.color : ''),
+      }));
+    }
+  }
+
   return persisted as MenuState;
 }
 
@@ -1010,7 +1030,8 @@ export const useMenuStore = create<MenuState>()(
       
       // Import/Export Actions
       importData: (data) => {
-        if (get().isReadOnly) return;
+        if (get().isReadOnly) return [];
+        const selection = normalizeModifierSelections(data.modifiers, data.modifierModifierOptions);
         // Derive station catalog from numeric stationIds on items
         const numericIdSet = new Set<number>();
         data.items.forEach((item) => {
@@ -1039,17 +1060,17 @@ export const useMenuStore = create<MenuState>()(
         });
 
         set({
-          menus: data.menus,
-          categories: data.categories,
+          menus: data.menus.map((m) => ({ ...m, posButtonColor: snapToMenuColor(m.posButtonColor) })),
+          categories: data.categories.map((c) => ({ ...c, color: snapToCategoryColor(c.color) })),
           itemModifiers: data.itemModifiers,
           categoryModifierGroups: data.categoryModifierGroups,
           categoryModifiers: data.categoryModifiers,
           categoryItems: data.categoryItems,
           itemModifierGroups: data.itemModifierGroups,
           modifierGroups: data.modifierGroups,
-          modifiers: data.modifiers,
+          modifiers: selection.modifiers,
           modifierOptions: data.modifierOptions,
-          modifierModifierOptions: data.modifierModifierOptions,
+          modifierModifierOptions: selection.modifierModifierOptions,
           allergens: data.allergens,
           tags: (() => {
             const importedIds = new Set(data.tags.map((t) => t.id));
@@ -1065,6 +1086,7 @@ export const useMenuStore = create<MenuState>()(
           isDataLoaded: true,
           selectedMenuId: data.menus.length > 0 ? data.menus[0].id : null,
         });
+        return selection.report;
       },
       
       exportData: () => {
@@ -2267,14 +2289,21 @@ export const useMenuStore = create<MenuState>()(
         };
       }),
 
-      bulkUpdateModifiers: (ids, transform) => set((state) => {
+      bulkUpdateModifiers: (ids, transform) => {
+        const state = get();
         const idSet = new Set(ids);
-        return {
-          modifiers: state.modifiers.map((mod) =>
-            idSet.has(mod.id) ? { ...mod, ...transform(mod) } : mod,
-          ),
-        };
-      }),
+        const updated = state.modifiers.map((mod) =>
+          idSet.has(mod.id) ? { ...mod, ...transform(mod) } : mod,
+        );
+        // Normalize only the edited modifiers; leave the rest as they are.
+        const selection = normalizeModifierSelections(updated, state.modifierModifierOptions);
+        const modifiers = updated.map((mod, i) => (idSet.has(mod.id) ? selection.modifiers[i] : mod));
+        const touchedJoins = state.modifierModifierOptions.map((mmo, i) =>
+          idSet.has(mmo.modifierId) ? selection.modifierModifierOptions[i] : mmo,
+        );
+        set({ modifiers, modifierModifierOptions: touchedJoins });
+        return selection.report.filter((r) => idSet.has(r.modifierId));
+      },
 
       bulkUpdateModifierOptions: (ids, transform) => set((state) => {
         const idSet = new Set(ids);

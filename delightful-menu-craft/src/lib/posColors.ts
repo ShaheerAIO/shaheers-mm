@@ -36,11 +36,12 @@ const hexToRgb = (hex: string): [number, number, number] | null => {
 
 // Coerce a color to the nearest allowed palette entry. Returns the canonical
 // palette casing for an exact match, the closest color (by RGB distance) for a
-// valid-but-off-palette hex, the fallback for an unparseable value, and leaves
-// an empty value untouched. Used to repair legacy/off-palette stored colors.
-const snapToPalette = (color: string, palette: readonly string[], fallback: string): string => {
+// valid-but-off-palette hex, and the fallback for an empty or unparseable value.
+// An empty color must not reach the export: the POS fills a blank cell with its
+// own off-palette grey (#575A51 for menus, #9EA293 for categories).
+const snapToPalette = (color: string | null | undefined, palette: readonly string[], fallback: string): string => {
   const raw = (color || '').trim();
-  if (!raw) return color;
+  if (!raw) return fallback;
   const exact = palette.find((p) => p.toLowerCase() === raw.toLowerCase());
   if (exact) return exact;
   const rgb = hexToRgb(raw);
@@ -55,5 +56,5 @@ const snapToPalette = (color: string, palette: readonly string[], fallback: stri
   return best;
 };
 
-export const snapToMenuColor = (color: string): string => snapToPalette(color, MENU_COLOR_PALETTE, DEFAULT_MENU_COLOR);
-export const snapToCategoryColor = (color: string): string => snapToPalette(color, CATEGORY_COLOR_PALETTE, DEFAULT_CATEGORY_COLOR);
+export const snapToMenuColor = (color: string | null | undefined): string => snapToPalette(color, MENU_COLOR_PALETTE, DEFAULT_MENU_COLOR);
+export const snapToCategoryColor = (color: string | null | undefined): string => snapToPalette(color, CATEGORY_COLOR_PALETTE, DEFAULT_CATEGORY_COLOR);

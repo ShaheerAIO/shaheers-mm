@@ -244,7 +244,8 @@ export interface ModifierModifierOption {
   maxLimit: number; // option price/surcharge field
   optionDisplayName: string;
   sortOrder: number;
-  /** How many times a guest can select this option. 1 = once (default), 0 = unlimited, N = up to N. */
+  /** Per-option limit (POS join `maxLimit`), ≥ 1. Only applies while the modifier's
+   *  limitIndividualModifierSelection is on; see lib/modifierSelectionRules. */
   maxQtyPerOption: number;
 }
 

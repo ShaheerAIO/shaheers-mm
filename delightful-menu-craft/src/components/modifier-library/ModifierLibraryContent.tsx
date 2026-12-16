@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useLayoutEffect, useRef } from 'react';
+import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { useMenuStore } from '@/store/menuStore';
 import { useUserPreferencesStore } from '@/store/userPreferencesStore';
 import {
@@ -28,6 +28,7 @@ import { formatModifierForSelect, formatModifierOptionForSelect } from '@/lib/mo
 import { parseBulkOptionNames } from '@/lib/bulkOptionNames';
 import { fingerprintModifierStructure } from '@/lib/modifierStructureFingerprint';
 import { modifierSelectionCeiling } from '@/lib/posPricing';
+import { describeMaxRange, getSelectionBounds, isValidIndividualLimit, resolveMax, resolveMin } from '@/lib/modifierSelectionRules';
 import { getModTypeBarClasses, getModTypeDotClasses, getModTypeLabel, getModTypeLabelClasses, getEffectiveModType } from '@/components/menu-builder/pos-preview/ModifierPanel';
 import { useClearableIntInput } from '@/hooks/useClearableIntInput';
 import { NumberStepperInput } from '@/components/ui/number-stepper-input';
@@ -718,11 +719,33 @@ interface ModifierDraftFields {
   modifierOptionPriceType: string;
   multiSelect: boolean;
   canGuestSelectMoreModifiers: boolean;
+  limitIndividualModifierSelection: boolean;
   pizzaSelection: boolean;
   isSizeModifier: boolean;
 }
 // Plus the channel visibility flags.
 type ModifierDraft = ModifierDraftFields & Record<VisibilityChannelKey, boolean>;
+
+function draftFromModifier(modifier: Modifier): ModifierDraft {
+  return {
+    modifierName: modifier.modifierName,
+    posDisplayName: modifier.posDisplayName,
+    prefix: modifier.prefix ?? '',
+    onPrem: modifier.onPrem,
+    offPrem: modifier.offPrem,
+    minSelector: modifier.minSelector,
+    maxSelector: modifier.maxSelector,
+    noMaxSelection: modifier.noMaxSelection,
+    isOptional: modifier.isOptional,
+    modifierOptionPriceType: modifier.modifierOptionPriceType ?? 'NoCharge',
+    multiSelect: modifier.multiSelect ?? false,
+    canGuestSelectMoreModifiers: modifier.canGuestSelectMoreModifiers ?? true,
+    limitIndividualModifierSelection: modifier.limitIndividualModifierSelection ?? false,
+    pizzaSelection: modifier.pizzaSelection,
+    isSizeModifier: modifier.isSizeModifier,
+    ...pickVisibility(modifier),
+  };
+}
 
 function ModifierDetail({ modifier }: ModifierDetailProps) {
   const {
@@ -776,43 +799,11 @@ function ModifierDetail({ modifier }: ModifierDetailProps) {
   const [touched, setTouched] = useState({ modifierName: false, posDisplayName: false });
 
   // Draft state for modifier fields
-  const [draft, setDraft] = useState<ModifierDraft>({
-    modifierName: modifier.modifierName,
-    posDisplayName: modifier.posDisplayName,
-    prefix: modifier.prefix ?? '',
-    onPrem: modifier.onPrem,
-    offPrem: modifier.offPrem,
-    minSelector: modifier.minSelector,
-    maxSelector: modifier.maxSelector,
-    noMaxSelection: modifier.noMaxSelection,
-    isOptional: modifier.isOptional,
-    modifierOptionPriceType: modifier.modifierOptionPriceType ?? 'NoCharge',
-    multiSelect: modifier.multiSelect ?? false,
-    canGuestSelectMoreModifiers: modifier.canGuestSelectMoreModifiers ?? true,
-    pizzaSelection: modifier.pizzaSelection,
-    isSizeModifier: modifier.isSizeModifier,
-    ...pickVisibility(modifier),
-  });
+  const [draft, setDraft] = useState<ModifierDraft>(() => draftFromModifier(modifier));
 
   // Reset draft when modifier changes
   useEffect(() => {
-    setDraft({
-      modifierName: modifier.modifierName,
-      posDisplayName: modifier.posDisplayName,
-      prefix: modifier.prefix ?? '',
-      onPrem: modifier.onPrem,
-      offPrem: modifier.offPrem,
-      minSelector: modifier.minSelector,
-      maxSelector: modifier.maxSelector,
-      noMaxSelection: modifier.noMaxSelection,
-      isOptional: modifier.isOptional,
-      modifierOptionPriceType: modifier.modifierOptionPriceType ?? 'NoCharge',
-      multiSelect: modifier.multiSelect ?? false,
-      canGuestSelectMoreModifiers: modifier.canGuestSelectMoreModifiers ?? true,
-      pizzaSelection: modifier.pizzaSelection,
-      isSizeModifier: modifier.isSizeModifier,
-      ...pickVisibility(modifier),
-    });
+    setDraft(draftFromModifier(modifier));
     setOptionSearch('');
     setExpandedNestedChildIds([]);
     setBulkCreateText('');
@@ -889,6 +880,7 @@ function ModifierDetail({ modifier }: ModifierDetailProps) {
       draft.modifierOptionPriceType !== (modifier.modifierOptionPriceType ?? 'NoCharge') ||
       draft.multiSelect !== (modifier.multiSelect ?? false) ||
       draft.canGuestSelectMoreModifiers !== (modifier.canGuestSelectMoreModifiers ?? true) ||
+      draft.limitIndividualModifierSelection !== (modifier.limitIndividualModifierSelection ?? false) ||
       draft.pizzaSelection !== modifier.pizzaSelection ||
       draft.isSizeModifier !== modifier.isSizeModifier
     );
@@ -923,6 +915,7 @@ function ModifierDetail({ modifier }: ModifierDetailProps) {
         modifierOptionPriceType: draft.modifierOptionPriceType,
         multiSelect: draft.multiSelect,
         canGuestSelectMoreModifiers: draft.canGuestSelectMoreModifiers,
+        limitIndividualModifierSelection: draft.limitIndividualModifierSelection,
         pizzaSelection: draft.pizzaSelection,
         isSizeModifier: draft.isSizeModifier,
         ...pickVisibility(draft),
@@ -932,23 +925,7 @@ function ModifierDetail({ modifier }: ModifierDetailProps) {
   };
 
   const handleDiscard = () => {
-    setDraft({
-      modifierName: modifier.modifierName,
-      posDisplayName: modifier.posDisplayName,
-      prefix: modifier.prefix ?? '',
-      onPrem: modifier.onPrem,
-      offPrem: modifier.offPrem,
-      minSelector: modifier.minSelector,
-      maxSelector: modifier.maxSelector,
-      noMaxSelection: modifier.noMaxSelection,
-      isOptional: modifier.isOptional,
-      modifierOptionPriceType: modifier.modifierOptionPriceType ?? 'NoCharge',
-      multiSelect: modifier.multiSelect ?? false,
-      canGuestSelectMoreModifiers: modifier.canGuestSelectMoreModifiers ?? true,
-      pizzaSelection: modifier.pizzaSelection,
-      isSizeModifier: modifier.isSizeModifier,
-      ...pickVisibility(modifier),
-    });
+    setDraft(draftFromModifier(modifier));
     setModifierNameDrivesPos(modifierNamesInitiallyLinked(modifier));
     setTouched({ modifierName: false, posDisplayName: false });
     // Clears "dirty" for option/nested edits without reverting store (those are already persisted).
@@ -1173,15 +1150,17 @@ function ModifierDetail({ modifier }: ModifierDetailProps) {
   };
 
   const handleOptionQtyChange = (optionId: number, maxQtyPerOption: number) => {
-    updateModifierModifierOption(modifier.id, optionId, { maxQtyPerOption });
-    // Keep limitIndividualModifierSelection in sync
-    const allAssignments = useMenuStore.getState().modifierModifierOptions.filter(
-      m => m.modifierId === modifier.id,
-    );
-    const anyMultiQty = allAssignments.some(
-      m => m.modifierOptionId === optionId ? maxQtyPerOption !== 1 : m.maxQtyPerOption !== 1,
-    );
-    updateModifier(modifier.id, { limitIndividualModifierSelection: anyMultiQty });
+    updateModifierModifierOption(modifier.id, optionId, { maxQtyPerOption: Math.max(1, maxQtyPerOption) });
+  };
+
+  const handleIndividualChange = (checked: boolean) => {
+    // Every option needs a limit ≥ 1 while Individual is on.
+    if (checked) {
+      modifierOptionAssignments
+        .filter((a) => !isValidIndividualLimit(a.maxQtyPerOption ?? 1))
+        .forEach((a) => updateModifierModifierOption(modifier.id, a.modifierOptionId, { maxQtyPerOption: 1 }));
+    }
+    setDraft((d) => ({ ...d, limitIndividualModifierSelection: checked }));
   };
 
   const handleRemoveOption = (optionId: number) => {
@@ -1430,26 +1409,62 @@ function ModifierDetail({ modifier }: ModifierDetailProps) {
   const availableOptionCount =
     effectiveMode === 'nested' ? childModifiers.length : modifierOptionAssignments.length;
 
-  // Dynamic Max SELECTION ceiling from the selection toggles. When guests may
-  // repeat the same option the cap is the sum of per-option limits (or ∞), so it
-  // can legitimately exceed the number of distinct options — do NOT clamp to the
-  // option/sub-modifier count. Nested sub-modifiers carry no per-option limit, so
-  // their ceiling is driven purely by multiSelect/repeat.
-  const selectionCeiling = modifierSelectionCeiling({
-    multiSelect: draft.multiSelect,
-    allowRepeat: draft.canGuestSelectMoreModifiers,
-    limitPerOption: effectiveMode !== 'nested' && modifierOptionAssignments.some(a => (a.maxQtyPerOption ?? 1) !== 1),
-    optionCount: availableOptionCount,
-    perOptionLimits: effectiveMode === 'nested' ? [] : modifierOptionAssignments.map(a => a.maxQtyPerOption ?? 1),
-  });
+  // Parent (nested-container) modifiers: Max is capped by the number of
+  // sub-modifiers the selection toggles allow.
+  const selectionCeiling = isNestedContainer
+    ? modifierSelectionCeiling({
+        multiSelect: draft.multiSelect,
+        allowRepeat: draft.canGuestSelectMoreModifiers,
+        limitPerOption: false,
+        optionCount: availableOptionCount,
+        perOptionLimits: [],
+      })
+    : Infinity;
   const maxSelectorCeiling = isFinite(selectionCeiling) ? selectionCeiling : Infinity;
 
-  // Keep Max SELECTION from silently exceeding the computed ceiling as options
-  // or nested modifiers are added or removed.
   useEffect(() => {
-    if (draft.noMaxSelection || !isFinite(selectionCeiling) || availableOptionCount === 0) return;
+    if (!isNestedContainer || draft.noMaxSelection || !isFinite(selectionCeiling) || availableOptionCount === 0) return;
     setDraft((d) => (d.maxSelector > selectionCeiling ? { ...d, maxSelector: selectionCeiling } : d));
-  }, [selectionCeiling, availableOptionCount, draft.noMaxSelection]);
+  }, [isNestedContainer, selectionCeiling, availableOptionCount, draft.noMaxSelection]);
+
+  // Flat modifiers follow modifierSelectionRules (Multiple / Quantity /
+  // Individual / No Max).
+  const optionLimitsKey = modifierOptionAssignments.map((a) => a.maxQtyPerOption ?? 1).join(',');
+  const boundsFor = useCallback(
+    (d: ModifierDraft) =>
+      getSelectionBounds(d, {
+        requirement: d.isOptional === 'Required' || d.isOptional === 'Select one' ? 'required' : 'optional',
+        optionCount: modifierOptionAssignments.length,
+        optionLimits: modifierOptionAssignments.map((a) => a.maxQtyPerOption ?? 1),
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- optionLimitsKey captures the limits
+    [modifierOptionAssignments.length, optionLimitsKey],
+  );
+  const selectionBounds = isNestedContainer ? null : boundsFor(draft);
+
+  // Keep the flat draft inside its bounds as toggles, Selection Type, options
+  // or per-option limits change.
+  useEffect(() => {
+    if (isNestedContainer) return;
+    setDraft((d) => {
+      const limitIndividualModifierSelection = d.limitIndividualModifierSelection && d.canGuestSelectMoreModifiers;
+      const noMaxSelection = d.noMaxSelection && (d.multiSelect || d.canGuestSelectMoreModifiers);
+      const next = { ...d, limitIndividualModifierSelection, noMaxSelection };
+      const bounds = boundsFor(next);
+      next.maxSelector = resolveMax(d.maxSelector, noMaxSelection, bounds);
+      next.minSelector = resolveMin(d.minSelector, next.maxSelector, bounds);
+      const changed =
+        next.limitIndividualModifierSelection !== d.limitIndividualModifierSelection ||
+        next.noMaxSelection !== d.noMaxSelection ||
+        next.maxSelector !== d.maxSelector ||
+        next.minSelector !== d.minSelector;
+      return changed ? next : d;
+    });
+  }, [
+    isNestedContainer, boundsFor, draft.multiSelect, draft.canGuestSelectMoreModifiers,
+    draft.limitIndividualModifierSelection, draft.noMaxSelection, draft.isOptional,
+    draft.minSelector, draft.maxSelector,
+  ]);
 
   // Nested-mode containers hide the Selection Type control — Min drives their
   // required/optional status instead (min ≥ 1 ⇒ Required, min 0 ⇒ Optional),
@@ -1461,31 +1476,25 @@ function ModifierDetail({ modifier }: ModifierDetailProps) {
     if (draft.isOptional !== shouldBe) setDraft((d) => ({ ...d, isOptional: shouldBe }));
   }, [isNestedContainer, draft.minSelector, draft.isOptional]);
 
-  // Flat modifiers: Selection Type drives Min (Required/Select one force min 1;
-  // any other type resets to 0). Nested containers are skipped — there Min is
-  // the driver (see the effect above); running both reconcilers together creates
-  // an isOptional⇄Min feedback loop (min 0 ⇄ 1 flicker).
-  useEffect(() => {
-    if (isNestedContainer) return;
-    if (draft.isOptional === 'Required' || draft.isOptional === 'Select one') {
-      if (draft.minSelector === 0) setDraft((d) => ({ ...d, minSelector: 1 }));
-    } else if (draft.minSelector !== 0) {
-      setDraft((d) => ({ ...d, minSelector: 0 }));
-    }
-  }, [draft.isOptional, isNestedContainer]);
+  // Flat modifiers get Selection Type → Min from the bounds effect above (Required
+  // floors Min at 1, optional pins it at 0). Nested containers are skipped — there
+  // Min is the driver; running both reconcilers together creates an isOptional⇄Min
+  // feedback loop (min 0 ⇄ 1 flicker).
 
   const minSelectorField = useClearableIntInput(draft.minSelector, (parsed) => {
     setDraft((d) => {
-      const isRequired = d.isOptional === 'Required' || d.isOptional === 'Select one';
-      // Nested containers derive required/optional from Min itself, so Min floors
-      // at 0 (0 = optional). Flat modifiers keep the Selection-Type-driven floor.
-      const floor = isNestedContainer ? 0 : (isRequired ? 1 : 0);
-      return { ...d, minSelector: Math.max(floor, Math.min(parsed, d.noMaxSelection ? Infinity : d.maxSelector)) };
+      if (!isNestedContainer) return { ...d, minSelector: resolveMin(parsed, d.maxSelector, boundsFor(d)) };
+      // Nested containers derive required/optional from Min itself, so Min floors at 0 (0 = optional).
+      return { ...d, minSelector: Math.max(0, Math.min(parsed, d.noMaxSelection ? Infinity : d.maxSelector)) };
     });
   });
   const maxSelectorField = useClearableIntInput(draft.maxSelector, (parsed) => {
-    // Max selection must be >= 1 — the POS drops a modifier exported with max 0.
-    setDraft((d) => ({ ...d, maxSelector: Math.min(maxSelectorCeiling, Math.max(parsed, d.minSelector, 1)) }));
+    setDraft((d) => {
+      // Raising Max to Min keeps the Min ≤ Max ordering.
+      if (!isNestedContainer) return { ...d, maxSelector: resolveMax(Math.max(parsed, d.minSelector), false, boundsFor(d)) };
+      // Max selection must be >= 1 — the POS drops a modifier exported with max 0.
+      return { ...d, maxSelector: Math.min(maxSelectorCeiling, Math.max(parsed, d.minSelector, 1)) };
+    });
   });
 
   // A size modifier is inherently a flat list of sizes. Reveal the Sizes editor
@@ -2184,26 +2193,25 @@ function ModifierDetail({ modifier }: ModifierDetailProps) {
                           aria-label={`Price for ${assignment.option?.optionName || assignment.optionDisplayName}`}
                         />
                       )}
-                      <div className="flex items-center gap-1" title="Max times a guest can select this option (0 = unlimited)">
-                        <span className="text-muted-foreground text-xs">Qty</span>
-                        <NumberStepperInput
-                          inputMode="numeric"
-                          value={assignment.maxQtyPerOption ?? 1}
-                          onFocus={(e) => e.target.select()}
-                          onChange={(e) => handleOptionQtyChange(
-                            assignment.modifierOptionId,
-                            Math.max(0, parseInt(e.target.value, 10) || 0)
-                          )}
-                          onStep={(delta) => handleOptionQtyChange(
-                            assignment.modifierOptionId,
-                            Math.max(0, (assignment.maxQtyPerOption ?? 1) + delta)
-                          )}
-                          wrapperClassName="w-14"
-                        />
-                        {(assignment.maxQtyPerOption ?? 1) === 0 && (
-                          <span className="text-[10px] text-primary font-semibold">∞</span>
-                        )}
-                      </div>
+                      {selectionBounds?.individualActive && (
+                        <div className="flex items-center gap-1" title="Max times a guest can select this option">
+                          <span className="text-muted-foreground text-xs">Qty</span>
+                          <NumberStepperInput
+                            inputMode="numeric"
+                            value={assignment.maxQtyPerOption ?? 1}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => handleOptionQtyChange(
+                              assignment.modifierOptionId,
+                              parseInt(e.target.value, 10) || 1
+                            )}
+                            onStep={(delta) => handleOptionQtyChange(
+                              assignment.modifierOptionId,
+                              (assignment.maxQtyPerOption ?? 1) + delta
+                            )}
+                            wrapperClassName="w-14"
+                          />
+                        </div>
+                      )}
                     </div>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
@@ -2329,8 +2337,55 @@ function ModifierDetail({ modifier }: ModifierDetailProps) {
             </div>
           </div>
 
-          {/* Min/Max Selection + Selection Behavior — 4 columns in one row */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 p-4 bg-muted/30 rounded-lg">
+          {/* Selection behavior toggles, then Min/Max */}
+          <div className="space-y-3 p-4 bg-muted/30 rounded-lg">
+          <div className={cn('grid gap-3', isNestedContainer ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1 sm:grid-cols-3')}>
+            <div className="flex flex-col gap-1.5 p-3 rounded-md border border-border/60 bg-background/40">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="multiSelect" className="text-sm">Allow multiple selections</Label>
+                <Switch
+                  id="multiSelect"
+                  checked={draft.multiSelect}
+                  onCheckedChange={(checked) => setDraft(d => ({ ...d, multiSelect: checked }))}
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">Guest can pick more than one option from this modifier</p>
+            </div>
+            <div className="flex flex-col gap-1.5 p-3 rounded-md border border-border/60 bg-background/40">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="canGuestSelectMoreModifiers" className="text-sm">Allow same option more than once</Label>
+                <Switch
+                  id="canGuestSelectMoreModifiers"
+                  checked={draft.canGuestSelectMoreModifiers}
+                  onCheckedChange={(checked) => setDraft(d => ({ ...d, canGuestSelectMoreModifiers: checked }))}
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">Guest can pick the same option multiple times</p>
+            </div>
+            {!isNestedContainer && (
+              <div className={cn(
+                'flex flex-col gap-1.5 p-3 rounded-md border border-border/60 bg-background/40',
+                !draft.canGuestSelectMoreModifiers && 'opacity-60',
+              )}>
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="limitIndividualModifierSelection" className="text-sm">Limit each option</Label>
+                  <Switch
+                    id="limitIndividualModifierSelection"
+                    checked={draft.limitIndividualModifierSelection && draft.canGuestSelectMoreModifiers}
+                    disabled={!draft.canGuestSelectMoreModifiers}
+                    onCheckedChange={handleIndividualChange}
+                  />
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {draft.canGuestSelectMoreModifiers
+                    ? 'Set how many times each option can be picked'
+                    : 'Needs “Allow same option more than once”'}
+                </p>
+              </div>
+            )}
+          </div>
+          {isNestedContainer || selectionBounds?.limitsVisible ? (
+          <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
               <Label className="section-header">Min Selection</Label>
               <NumberStepperInput
@@ -2362,7 +2417,9 @@ function ModifierDetail({ modifier }: ModifierDetailProps) {
                 wrapperClassName="w-full"
               />
               <p className="text-[10px] text-muted-foreground">Combination limit</p>
-              {isFinite(selectionCeiling) && (
+              {selectionBounds ? (
+                <p className="text-[10px] text-muted-foreground">{describeMaxRange(selectionBounds)}</p>
+              ) : isFinite(selectionCeiling) && (
                 <p className="text-[10px] text-muted-foreground">Max {selectionCeiling} selections</p>
               )}
               <div className="flex items-center justify-between gap-2 pt-0.5">
@@ -2373,28 +2430,13 @@ function ModifierDetail({ modifier }: ModifierDetailProps) {
                 />
               </div>
             </div>
-            <div className="flex flex-col gap-1.5 p-3 rounded-md border border-border/60 bg-background/40">
-              <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="multiSelect" className="text-sm">Allow multiple selections</Label>
-                <Switch
-                  id="multiSelect"
-                  checked={draft.multiSelect}
-                  onCheckedChange={(checked) => setDraft(d => ({ ...d, multiSelect: checked }))}
-                />
-              </div>
-              <p className="text-xs text-muted-foreground">Guest can pick more than one option from this modifier</p>
-            </div>
-            <div className="flex flex-col gap-1.5 p-3 rounded-md border border-border/60 bg-background/40">
-              <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="canGuestSelectMoreModifiers" className="text-sm">Allow same option more than once</Label>
-                <Switch
-                  id="canGuestSelectMoreModifiers"
-                  checked={draft.canGuestSelectMoreModifiers}
-                  onCheckedChange={(checked) => setDraft(d => ({ ...d, canGuestSelectMoreModifiers: checked }))}
-                />
-              </div>
-              <p className="text-xs text-muted-foreground">Guest can pick the same option multiple times</p>
-            </div>
+          </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              Guest picks one option ({draft.isOptional === 'Required' || draft.isOptional === 'Select one' ? 'Min 1' : 'Min 0'}, Max 1).
+              Turn on multiple selections or repeats to set limits.
+            </p>
+          )}
           </div>
 
           {/* Guardrail: more Required sub-modifiers than the container's Max can
@@ -3006,7 +3048,10 @@ function ModifierOptionOverview({
         optionName: option?.optionName ?? `#${mmo.modifierOptionId}`,
         displayName: mmo.optionDisplayName || option?.optionName || '',
         price: mmo.maxLimit ?? 0,
-        qty: mmo.maxQtyPerOption ?? 1,
+        // Per-option limits only apply with Individual (and Quantity) on.
+        qty: modifier?.canGuestSelectMoreModifiers && modifier.limitIndividualModifierSelection
+          ? String(mmo.maxQtyPerOption ?? 1)
+          : '—',
         isDefault: mmo.isDefaultSelected,
       };
     });
@@ -3078,7 +3123,7 @@ function ModifierOptionOverview({
                   <td className="px-4 py-2 text-muted-foreground">{r.optionName}</td>
                   <td className="px-4 py-2 text-muted-foreground">{r.displayName}</td>
                   <td className="px-4 py-2 text-right tabular-nums">${r.price.toFixed(2)}</td>
-                  <td className="px-4 py-2 text-center tabular-nums">{r.qty === 0 ? '∞' : r.qty}</td>
+                  <td className="px-4 py-2 text-center tabular-nums">{r.qty}</td>
                   <td className="px-4 py-2 text-center">
                     {r.isDefault ? (
                       <span className="text-[10px] bg-primary/10 text-primary px-1.5 py-0.5 rounded">Default</span>

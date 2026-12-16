@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
+import { toast } from 'sonner';
 import { useMenuStore } from '@/store/menuStore';
 import { mapScraperToExcelData } from '@/lib/doorDashMapper';
+import { summarizeSelectionFixes } from '@/lib/modifierSelectionRules';
 import type { ScraperMenuData } from '@/lib/doordashApi';
 
 /**
@@ -19,7 +21,13 @@ export function useExtensionImport() {
 
       try {
         const mapped = mapScraperToExcelData(raw);
-        importData(mapped);
+        const selectionFixes = importData(mapped);
+        if (selectionFixes.length > 0) {
+          toast.warning(
+            `Fixed ${selectionFixes.length} modifier${selectionFixes.length === 1 ? '' : 's'} the POS would reject`,
+            { description: summarizeSelectionFixes(selectionFixes), duration: 15000 },
+          );
+        }
       } catch (err) {
         console.error('[Extension Import] Mapping failed:', err);
       }

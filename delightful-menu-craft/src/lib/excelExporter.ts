@@ -14,6 +14,7 @@ import type {
   CustomTax,
 } from '@/types/menu';
 import { serializeVisibility } from '@/lib/visibility';
+import { snapToMenuColor, snapToCategoryColor } from '@/lib/posColors';
 import { THREE_PO_PLATFORMS, THREE_PO_TYPE_EXCEL, parseThreePoPricing } from '@/lib/threePoPricing';
 import { freshSalesCategories, resolveSaleCategory } from '@/lib/saleCategories';
 import { buildModifierNesting, type ModifierNesting } from '@/lib/modifierNesting';
@@ -128,7 +129,7 @@ const buildSettings = (data: ExcelMenuData): SettingMaps => {
 const buildMenuRows = (menus: Menu[], sid: Map<number, number>) =>
   menus.map((m) => ({
     id: m.id, menuName: m.menuName, posDisplayName: m.posDisplayName,
-    posButtonColor: m.posButtonColor, picture: m.picture, sortOrder: m.sortOrder,
+    posButtonColor: snapToMenuColor(m.posButtonColor), picture: m.picture, sortOrder: m.sortOrder,
     settingId: sid.get(m.id) ?? '', visibility: serializeVisibility(m),
   }));
 
@@ -164,7 +165,7 @@ const sortCategoriesParentFirst = (cats: Category[]): Category[] => {
 const buildCategoryRows = (cats: Category[], sid: Map<number, number>) =>
   cats.map((c) => ({
     id: c.id, categoryName: c.categoryName, posDisplayName: c.posDisplayName,
-    kdsDisplayName: c.kdsDisplayName, color: c.color, image: c.image, kioskImage: c.kioskImage,
+    kdsDisplayName: c.kdsDisplayName, color: snapToCategoryColor(c.color), image: c.image, kioskImage: c.kioskImage,
     parentCategoryId: c.parentCategoryId ?? '', tagIds: c.tagIds, menuIds: c.menuIds,
     sortOrder: c.sortOrder, settingId: sid.get(c.id) ?? '', visibility: serializeVisibility(c),
   }));
@@ -222,12 +223,19 @@ const buildModifierRows = (mods: Modifier[], nesting: ModifierNesting) =>
       ? (m.minSelector >= 1 ? 'Required' : (baseModType === 'Push Optional' ? 'Push Optional' : 'Optional'))
       : baseModType;
     const isOptional = modType !== 'Required';
-    // POS rule: minSelector must be 0 when a modifier is optional and not a
-    // nested-adding modifier. Nested children keep their configured min — it now
-    // drives their required/optional status, so it must survive the export.
-    const minSelector = isNestedChild
+    const isParent = m.addNested || nesting.parentIds.has(m.id);
+    // Parent modifiers: when No Max Limit is on, min/max are 1/1 and
+    // noMaxSelection carries the "unlimited" meaning. Everything else exports the
+    // values modifierSelectionRules settled on. POS rule: minSelector must be 0
+    // when a non-parent modifier is optional. Nested children keep their
+    // configured min — it drives their required/optional status.
+    const minSelector = isParent
       ? (m.noMaxSelection ? 1 : m.minSelector)
-      : (isOptional && !m.addNested ? 0 : (m.noMaxSelection ? 1 : m.minSelector));
+      : (isOptional && !isNestedChild ? 0 : m.minSelector);
+    // POS rule: a modifier's max selection must be >= 1 — the POS silently drops one exported with max 0.
+    const maxSelector = isParent && m.noMaxSelection ? 1 : Math.max(1, m.maxSelector);
+    // Individual limits only exist alongside Quantity (this app's canGuestSelectMoreModifiers).
+    const limitIndividual = !m.addNested && m.canGuestSelectMoreModifiers && m.limitIndividualModifierSelection;
     return {
       id: m.id, modifierName: m.modifierName, posDisplayName: m.posDisplayName,
       isNested: isNestedChild, addNested: m.addNested,
@@ -245,10 +253,8 @@ const buildModifierRows = (mods: Modifier[], nesting: ModifierNesting) =>
       // POS rule: neither flag may be TRUE when addNested is TRUE.
       canGuestSelectMoreModifiers: m.multiSelect && !m.addNested,
       multiSelect: m.canGuestSelectMoreModifiers && !m.addNested,
-      limitIndividualModifierSelection: m.limitIndividualModifierSelection,
-      // POS format: when No Max Limit is on, min/max are 1/1 and noMaxSelection carries the "unlimited" meaning.
-      // POS rule: a modifier's max selection must be >= 1 — the POS silently drops one exported with max 0.
-      minSelector, maxSelector: m.noMaxSelection ? 1 : Math.max(1, m.maxSelector),
+      limitIndividualModifierSelection: limitIndividual,
+      minSelector, maxSelector,
       noMaxSelection: m.noMaxSelection,
       prefix: m.prefix, pizzaSelection: m.pizzaSelection, stockStatus: true,
       price: m.price, onPrem: m.onPrem, offPrem: m.offPrem,
@@ -283,18 +289,24 @@ const buildModifierOptionRows = (opts: ModifierOption[], priceMap: Map<number, n
   }));
 
 // The POS join `maxLimit` is the per-option quantity cap (the app's
-// maxQtyPerOption). The surcharge lives on the option row (above). Emit blank for
-// anything that isn't a real cap, matching real POS files: 0 is the app's
-// "unlimited" and 1 is its default "pick once" — neither is a cap. Writing 1 made
-// downstream importers read every modifier as a Quantity modifier, which silently
-// overrides Half & Half (pizzaSelection).
-const buildModifierModifierOptionRows = (joins: ModifierModifierOption[]) =>
-  joins.map((j) => ({
+// maxQtyPerOption). The surcharge lives on the option row (above). Only modifiers
+// with Individual limits on carry a cap — every option needs one there (≥ 1).
+// Everywhere else emit blank, matching real POS files: the POS reads blank as "no
+// per-option cap", and writing 1 made downstream importers read every modifier as
+// a Quantity modifier, which silently overrides Half & Half (pizzaSelection).
+const buildModifierModifierOptionRows = (joins: ModifierModifierOption[], mods: Modifier[]) => {
+  const individualIds = new Set(
+    mods
+      .filter((m) => !m.addNested && m.canGuestSelectMoreModifiers && m.limitIndividualModifierSelection)
+      .map((m) => m.id),
+  );
+  return joins.map((j) => ({
     modifierId: j.modifierId, modifierOptionId: j.modifierOptionId,
     isDefaultSelected: j.isDefaultSelected,
-    maxLimit: j.maxQtyPerOption > 1 ? j.maxQtyPerOption : '',
+    maxLimit: individualIds.has(j.modifierId) && j.maxQtyPerOption >= 1 ? j.maxQtyPerOption : '',
     optionDisplayName: j.optionDisplayName, sortOrder: j.sortOrder,
   }));
+};
 
 // POS icon catalog ids, keyed by lowercase tag/allergen name. Derived from real
 // POS export files (identical across businesses): tag icons 1–12, allergen
@@ -432,7 +444,7 @@ const buildWorkbook = (data: ExcelMenuData): XLSX.WorkBook => {
   );
   append(buildModifierOptionRows(data.modifierOptions, optionPriceMap), HEADERS.MODIFIER_OPTION, SHEET_NAMES.MODIFIER_OPTION);
   append(
-    renumberSortOrder(buildModifierModifierOptionRows(data.modifierModifierOptions), (r) => r.modifierId),
+    renumberSortOrder(buildModifierModifierOptionRows(data.modifierModifierOptions, data.modifiers), (r) => r.modifierId),
     HEADERS.MODIFIER_MODIFIER_OPTIONS, SHEET_NAMES.MODIFIER_MODIFIER_OPTIONS,
   );
   append(buildAllergenRows(data.allergens), HEADERS.ALLERGEN, SHEET_NAMES.ALLERGEN);

@@ -10,6 +10,7 @@ import type {
   ItemModifier,
 } from '@/types/menu';
 import { effectiveUnitPrice } from '@/lib/posPricing';
+import { getEffectiveModType } from '@/lib/modifierSelectionRules';
 import { POS_TILE_FRAME } from './posTileStyles';
 import {
   resolveItemModifierOptions,
@@ -67,12 +68,7 @@ export function itemPricedJoins(data: OverrideData, itemId: number): ModifierMod
   });
 }
 
-/** Canonical modifier behavior type. Checks modType first, falls back to isOptional string for legacy data. */
-export function getEffectiveModType(mod: Modifier): 'Required' | 'Push Optional' | 'Optional' {
-  if (mod.modType === 'Push Optional' || mod.isOptional === 'Push Optional') return 'Push Optional';
-  if (mod.modType === 'Required' || mod.isOptional === 'Required' || mod.isOptional === 'Select one') return 'Required';
-  return 'Optional';
-}
+export { getEffectiveModType };
 
 /** Small colored badge showing a modifier's Required / Push / Optional behavior. */
 export function ModTypeBadge({ mod, className }: { mod: Modifier; className?: string }) {
@@ -401,16 +397,17 @@ export function ModifierPanel({
     });
   };
 
-  /** Increment an option by one occurrence (for maxQtyPerOption > 1). */
+  /** Increment an option by one occurrence (Quantity modifiers). */
   const incrementOption = (
     modifierId: number,
     optionId: number,
     multiSelect: boolean,
-    maxQty: number, // 0 = unlimited
+    maxQty: number, // 0 = no per-option cap
     maxSelector: number,
     noMaxSelection: boolean,
   ) => {
-    const isMultiSelect = multiSelect || noMaxSelection || maxSelector > 1;
+    // Without Multiple, a guest repeats one option; picking another replaces it.
+    const isMultiSelect = multiSelect;
     setSelectedOptions((prev) => {
       const current = prev[modifierId] ?? [];
       const currentCount = current.filter((id) => id === optionId).length;
@@ -609,7 +606,8 @@ export function ModifierPanel({
             const isPizza = mod.pizzaSelection;
             const activeSelections = selectedOptions[mod.id];
             const pizzaSide = pizzaSides[modifierOptionId];
-            const isMultiQty = !isPizza && maxQtyPerOption !== 1;
+            const isMultiQty = !isPizza && mod.canGuestSelectMoreModifiers;
+            const perOptionCap = mod.limitIndividualModifierSelection ? maxQtyPerOption : 0;
             const qty = isMultiQty
               ? (activeSelections?.filter((id) => id === modifierOptionId).length ?? 0)
               : 0;
@@ -635,7 +633,7 @@ export function ModifierPanel({
                   isPizza
                     ? togglePizzaOption(mod.id, modifierOptionId)
                     : isMultiQty
-                      ? incrementOption(mod.id, modifierOptionId, mod.multiSelect, maxQtyPerOption, mod.maxSelector, mod.noMaxSelection)
+                      ? incrementOption(mod.id, modifierOptionId, mod.multiSelect, perOptionCap, mod.maxSelector, mod.noMaxSelection)
                       : toggleOption(mod.id, modifierOptionId, mod.multiSelect, mod.maxSelector, mod.noMaxSelection)
                 }
                 className={cn(

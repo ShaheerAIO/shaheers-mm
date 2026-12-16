@@ -44,6 +44,10 @@ Channels are grouped into **On-Prem** (POS, Kiosk, Menu Board, MPOS, Nugget, Cat
 
 Day/time availability is stored per channel-group as `daySchedulesByGroup` — a JSON-encoded `ChannelGroupSchedules` (`Record<VisibilityGroup, DayScheduleMap>`). Each group has its own independent schedule so On-Prem and Off-Prem can have different hours. Use `parseGroupSchedules(raw, fallbackSingle?)` to read (falls back to copying the legacy `daySchedules` string to both groups) and `serializeGroupSchedules()` to write. The old `daySchedules` field is preserved on the entity for backward compat but is not authoritative. The v8 store migration backfills `daySchedulesByGroup` from `daySchedules` for all existing entities.
 
+## Modifier Min/Max selection rules
+
+`src/lib/modifierSelectionRules.ts` is the single source of truth for how Multiple (`multiSelect`), Quantity (`canGuestSelectMoreModifiers`), Individual (`limitIndividualModifierSelection` + each join's `maxQtyPerOption`) and No Max bound Min/Max. Both modifier forms clamp with `getSelectionBounds`/`resolveMin`/`resolveMax`; `importData`, bulk edit and export run `normalizeModifierSelections` and warn about what they fixed. Parent (nested-container) modifiers are exempt — their Min/Max export as before. With Individual on every option needs a limit ≥ 1; with it off, per-option limits are ignored and exported blank (the POS reads blank/0 as "no per-option cap").
+
 ## Excel import / export
 
 - **Import**: `src/lib/excelParser.ts` → `importData()` in the store

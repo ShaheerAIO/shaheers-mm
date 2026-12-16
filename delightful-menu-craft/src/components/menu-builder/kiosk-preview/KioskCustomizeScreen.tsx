@@ -157,6 +157,10 @@ export function KioskCustomizeScreen({
       const current = prev[mod.id] ?? [];
       const currentCount = current.filter((id) => id === optionId).length;
       if (maxQty > 0 && currentCount >= maxQty) return prev;
+      // Without Multiple, a guest repeats one option; picking another replaces it.
+      if (!mod.multiSelect && current.some((id) => id !== optionId)) {
+        return { ...prev, [mod.id]: [optionId] };
+      }
       if (!mod.noMaxSelection && mod.maxSelector > 0 && current.length >= mod.maxSelector) return prev;
       return { ...prev, [mod.id]: [...current, optionId] };
     });
@@ -234,7 +238,8 @@ export function KioskCustomizeScreen({
     const { modifierOptionId, option, maxQtyPerOption = 1, maxLimit } = o;
     const surcharge = typeof maxLimit === 'number' && maxLimit > 0 ? maxLimit : 0;
     const current = selectedOptions[mod.id] ?? [];
-    const isMultiQty = maxQtyPerOption !== 1;
+    const isMultiQty = mod.canGuestSelectMoreModifiers;
+    const perOptionCap = mod.limitIndividualModifierSelection ? maxQtyPerOption : 0;
     const count = current.filter((id) => id === modifierOptionId).length;
     const isSelected = isMultiQty ? count > 0 : current.includes(modifierOptionId);
     const name = option?.posDisplayName || option?.optionName || '';
@@ -266,7 +271,7 @@ export function KioskCustomizeScreen({
             <span className="w-4 text-center tabular-nums">{count}</span>
             <button
               type="button"
-              onClick={() => incrementOption(mod, modifierOptionId, maxQtyPerOption)}
+              onClick={() => incrementOption(mod, modifierOptionId, perOptionCap)}
               disabled={blocked}
               className="flex h-6 w-6 items-center justify-center rounded-full border border-black/10 text-[#6B6B6B] disabled:opacity-30"
             >

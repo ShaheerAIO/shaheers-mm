@@ -16,6 +16,7 @@ import { LoadingImage } from '@/components/ui/loading-image';
 import { LEVEL_COLORS, type BulkLevel, type useBulkSelection } from './useBulkSelection';
 import { SaleCategorySelect } from '@/components/menu-builder/SaleCategorySelect';
 import { DEFAULT_SALE_CATEGORY_ID, resolveSaleCategory } from '@/lib/saleCategories';
+import { summarizeSelectionFixes } from '@/lib/modifierSelectionRules';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
   THREE_PO_PLATFORMS,
@@ -1034,20 +1035,25 @@ export function BulkEditPanel({ selection, onClearSelection, captureUndo }: Bulk
     }
 
     if (activeLevel === 'modifier') {
-      if (modTypeAction !== 'none' || minVal !== '' || maxVal !== '') {
-        bulkUpdateModifiers(modifierIds, (): Partial<Modifier> => {
-          const updates: Partial<Modifier> = {};
-          if (modTypeAction !== 'none') updates.modType = modTypeAction;
-          if (minVal !== '') updates.minSelector = parseInt(minVal, 10);
-          if (maxVal !== '') {
-            updates.maxSelector = parseInt(maxVal, 10);
-            updates.noMaxSelection = false;
-          }
-          return updates;
-        });
-      }
       if (optionAddIds.size) bulkAddOptionsToModifiers(modifierIds, [...optionAddIds]);
       if (optionRemoveIds.size) bulkRemoveOptionsFromModifiers(modifierIds, [...optionRemoveIds]);
+      // Runs after the option changes so Min/Max are clamped against the new option count.
+      const selectionFixes = bulkUpdateModifiers(modifierIds, (): Partial<Modifier> => {
+        const updates: Partial<Modifier> = {};
+        if (modTypeAction !== 'none') updates.modType = modTypeAction;
+        if (minVal !== '') updates.minSelector = parseInt(minVal, 10);
+        if (maxVal !== '') {
+          updates.maxSelector = parseInt(maxVal, 10);
+          updates.noMaxSelection = false;
+        }
+        return updates;
+      });
+      if (selectionFixes.length > 0) {
+        toast.warning(
+          `Adjusted ${selectionFixes.length} modifier${selectionFixes.length === 1 ? '' : 's'} to fit their selection rules`,
+          { description: summarizeSelectionFixes(selectionFixes) },
+        );
+      }
     }
 
     if (activeLevel === 'option') {
