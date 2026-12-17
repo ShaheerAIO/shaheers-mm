@@ -130,6 +130,21 @@ promotes them to `admin` from the in-app **Team** screen. Setup:
 
 
 
+## 6. Client preview links
+
+**Re-run** `[schema.sql](./schema.sql)`. It creates the `workspace_shares` and
+`share_feedback` tables and their RPCs (`create_workspace_share`,
+`revoke_workspace_share`, `get_workspace_share`, `add_share_feedback`). There is
+nothing else to configure: no functions to deploy and no secrets to set.
+
+A link is a frozen copy of the workspace, taken when the link is made. It expires
+after 10 days and the team can revoke it. Clients open it without signing in, and
+the `anon` role can't access either table. Clients can only fetch one snapshot by
+its token and add notes, both through the token-checked RPCs. Each link accepts
+up to 500 notes.
+
+
+
 ## Undeploying the retired functions
 
 `create-user`, `set-password`, and `invite-user` are deleted from this repo.

@@ -7,6 +7,7 @@ import type { Category, Item } from '@/types/menu';
 import { ModifierPanel, itemHasPopupModifiers } from './ModifierPanel';
 import { POS_TILE_FRAME } from './posTileStyles';
 import { isAvailableOnChannelAt } from '@/lib/visibility';
+import { ItemNoteBadge } from '@/contexts/ShareFeedbackContext';
 
 interface TSRMenuPanelProps {
   onAddToTicket: (item: Item, selectedOptions: Record<number, number[]>, qty: number) => void;
@@ -348,7 +349,7 @@ export function TSRMenuPanel({ onAddToTicket, onTicketBlockChange, searchQuery =
                   onClick={() => handleItemClick(item)}
                   disabled={unavailable}
                   className={cn(
-                    'w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg text-left transition-colors',
+                    'relative w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg text-left transition-colors',
                     'bg-[hsl(var(--pos-menu-tile))] border border-zinc-700/80',
                     'hover:border-zinc-500 hover:bg-zinc-800/80 active:scale-[0.98]',
                     unavailable && 'opacity-45 cursor-not-allowed',
@@ -369,6 +370,7 @@ export function TSRMenuPanel({ onAddToTicket, onTicketBlockChange, searchQuery =
                   <span className="text-xs font-semibold text-[hsl(var(--pos-accent-muted))] tabular-nums shrink-0">
                     ${item.itemPrice.toFixed(2)}
                   </span>
+                  <ItemNoteBadge item={item} />
                 </button>
               );
             })
@@ -506,7 +508,7 @@ function ItemTileButton({
         type="button"
         onClick={onPick}
         className={cn(
-          `${IMAGE_CARD_FRAME} flex items-stretch rounded-lg overflow-hidden box-border text-left transition-all`,
+          `relative ${IMAGE_CARD_FRAME} flex items-stretch rounded-lg overflow-hidden box-border text-left transition-all`,
           'bg-[hsl(var(--pos-menu-tile))] border border-zinc-700/80',
           'hover:border-zinc-500 hover:bg-zinc-800/80 active:scale-[0.98]',
           unavailable && 'opacity-45 border-red-900/50 cursor-not-allowed',
@@ -528,6 +530,7 @@ function ItemTileButton({
             ${item.itemPrice.toFixed(2)}
           </span>
         </div>
+        <ItemNoteBadge item={item} />
       </button>
     );
   }
@@ -537,7 +540,7 @@ function ItemTileButton({
       type="button"
       onClick={onPick}
       className={cn(
-        `${POS_TILE_FRAME} flex flex-col items-stretch justify-between px-3 py-2.5 text-left transition-all`,
+        `relative ${POS_TILE_FRAME} flex flex-col items-stretch justify-between px-3 py-2.5 text-left transition-all`,
         'bg-[hsl(var(--pos-menu-tile))] border border-zinc-700/80',
         'hover:border-zinc-500 hover:bg-zinc-800/80 active:scale-[0.97]',
         unavailable && 'opacity-45 border-red-900/50 cursor-not-allowed',
@@ -556,6 +559,7 @@ function ItemTileButton({
       <span className="text-xs font-semibold text-[hsl(var(--pos-accent-muted))] tabular-nums shrink-0">
         ${item.itemPrice.toFixed(2)}
       </span>
+      <ItemNoteBadge item={item} />
     </button>
   );
 }

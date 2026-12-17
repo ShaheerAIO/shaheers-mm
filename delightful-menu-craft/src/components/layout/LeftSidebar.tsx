@@ -5,14 +5,14 @@ import {
   SlidersHorizontal,
   Layers,
   Users,
-  FolderOpen,
   Archive,
+  MessageSquareWarning,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useMenuStore } from '@/store/menuStore';
 import { useAuth } from '@/contexts/AuthContext';
-import { closeWorkspace } from '@/lib/workspaceSync';
 import type { TabType } from '@/types/menu';
+import aioMark from '@/assets/aio-mark.svg';
 import { cn } from '@/lib/utils';
 
 const tabs: { id: TabType; label: string; icon: typeof LayoutGrid }[] = [
@@ -21,6 +21,7 @@ const tabs: { id: TabType; label: string; icon: typeof LayoutGrid }[] = [
   { id: 'stations', label: 'Stations', icon: Radio },
   { id: 'categories', label: 'Bulk', icon: Layers },
   { id: 'archive', label: 'Archive', icon: Archive },
+  { id: 'feedback', label: 'Feedback', icon: MessageSquareWarning },
   { id: 'settings', label: 'Settings', icon: SlidersHorizontal },
 ];
 
@@ -29,23 +30,11 @@ export function LeftSidebar() {
   const { isAdmin } = useAuth();
   const navigate = useNavigate();
 
-  const handleSwitchProject = () => {
-    closeWorkspace();
-    navigate('/workspaces');
-  };
-
   return (
     <aside className="sidebar-rail w-[60px] h-screen bg-[hsl(var(--sidebar-bg))] flex flex-col items-center py-3">
       {/* Brand mark — "AIO" in the brand gradient, per the console wordmark */}
       <div className="mb-4 h-9 flex items-center justify-center">
-        <span className="brand-aio text-[15px] tracking-tight">AIO</span>
-      </div>
-
-      <div className="pb-2 mb-2 border-b border-[var(--aio-border)]">
-        <button onClick={handleSwitchProject} className="sidebar-tab" title="Projects">
-          <FolderOpen className="sidebar-tab-icon" />
-          <span className="sidebar-tab-label">Projects</span>
-        </button>
+        <img src={aioMark} alt="AIO" className="h-5 w-auto" />
       </div>
 
       <nav className="sidebar-nav flex-1" aria-label="Primary navigation">

@@ -257,6 +257,239 @@ begin
 end;
 $$;
 
+-- =============================================================================
+-- Client preview links (frozen workspace snapshots + client feedback)
+-- =============================================================================
+-- A signed-in team member mints a link to a FROZEN COPY of a workspace. The
+-- client who opens it is NOT signed in (`anon` role) and can only:
+--   * read that one snapshot, by presenting its unguessable token, and
+--   * leave feedback notes against it.
+-- `anon` has no table policies and no table privileges at all: both actions go
+-- through the security-definer RPCs below, which check the token, revocation
+-- and the 10-day expiry server-side. Knowing a token gets you exactly one
+-- snapshot; there is no way to enumerate shares or read live workspace data.
+-- Revoking/resolving is done by the team (`authenticated`, flat model).
+--
+-- None of this writes to `workspaces`, so the workspace audit trigger and the
+-- optimistic-concurrency version are untouched by sharing.
+
+-- gen_random_bytes() for tokens. Supabase installs pgcrypto in the `extensions`
+-- schema; the security-definer functions below pin search_path = public, so
+-- they call it schema-qualified as extensions.gen_random_bytes().
+create extension if not exists pgcrypto with schema extensions;
+
+create table if not exists public.workspace_shares (
+  id             uuid primary key default gen_random_uuid(),
+  token          text not null unique,                 -- 256-bit random, base64url
+  workspace_id   uuid not null references public.workspaces(id) on delete cascade,
+  workspace_name text not null,                        -- name at snapshot time
+  snapshot       jsonb not null,                       -- copy of workspaces.data, frozen
+  schema_version int  not null,                        -- store version the snapshot was written with
+  created_by     uuid references auth.users(id) on delete set null,
+  created_at     timestamptz not null default now(),
+  expires_at     timestamptz not null default now() + interval '10 days',
+  revoked_at     timestamptz
+);
+
+create index if not exists workspace_shares_workspace_idx on public.workspace_shares (workspace_id);
+
+create table if not exists public.share_feedback (
+  id           bigint generated always as identity primary key,
+  share_id     uuid not null references public.workspace_shares(id) on delete cascade,
+  workspace_id uuid not null,          -- denormalized from the share, for listing per workspace
+  item_id      bigint,                 -- null = general feedback (bigint: imported POS ids can be large)
+  item_name    text,                   -- labels captured at feedback time, so notes stay
+  menu_name    text,                   --   readable even if the item is later renamed/deleted
+  client_name  text,
+  note         text not null,
+  created_at   timestamptz not null default now(),
+  resolved_at  timestamptz,
+  resolved_by  uuid references auth.users(id) on delete set null
+);
+
+create index if not exists share_feedback_workspace_idx on public.share_feedback (workspace_id);
+create index if not exists share_feedback_share_idx     on public.share_feedback (share_id);
+
+alter table public.workspace_shares enable row level security;
+alter table public.share_feedback   enable row level security;
+
+-- Team: read and update (revoke = set revoked_at; resolve = set resolved_*).
+-- No insert/delete policies: rows are created only by the RPCs below and are
+-- removed only by cascade when their workspace is deleted.
+drop policy if exists workspace_shares_select on public.workspace_shares;
+create policy workspace_shares_select on public.workspace_shares
+  for select
+  to authenticated
+  using (true);
+
+drop policy if exists workspace_shares_update on public.workspace_shares;
+create policy workspace_shares_update on public.workspace_shares
+  for update
+  to authenticated
+  using (true)
+  with check (true);
+
+drop policy if exists share_feedback_select on public.share_feedback;
+create policy share_feedback_select on public.share_feedback
+  for select
+  to authenticated
+  using (true);
+
+drop policy if exists share_feedback_update on public.share_feedback;
+create policy share_feedback_update on public.share_feedback
+  for update
+  to authenticated
+  using (true)
+  with check (true);
+
+-- Clients: nothing. RLS with no anon policy already denies every row; revoking
+-- the table privileges Supabase grants `anon` by default is defense in depth,
+-- so a future mistaken `to public` policy still can't expose snapshots.
+revoke all on table public.workspace_shares from anon;
+revoke all on table public.share_feedback   from anon;
+
+-- Team: mint a share from the workspace's CURRENT saved data -----------------
+-- Copies `data` server-side (not from the client) so the snapshot is exactly
+-- what's in the database. Token = 32 random bytes as base64url, no padding.
+create or replace function public.create_workspace_share(p_workspace uuid)
+returns public.workspace_shares
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ws    record;
+  v_share public.workspace_shares;
+begin
+  if auth.uid() is null then
+    raise exception 'not authorized';
+  end if;
+
+  select name, data, schema_version into v_ws
+    from public.workspaces
+   where id = p_workspace;
+  if not found then
+    raise exception 'workspace not found';
+  end if;
+
+  insert into public.workspace_shares (token, workspace_id, workspace_name, snapshot, schema_version, created_by)
+  values (
+    -- base64 → base64url; translate() also drops any line breaks encode() adds.
+    rtrim(translate(encode(extensions.gen_random_bytes(32), 'base64'), E'+/\n\r', '-_'), '='),
+    p_workspace,
+    v_ws.name,
+    v_ws.data,
+    v_ws.schema_version,
+    auth.uid()
+  )
+  returning * into v_share;
+
+  return v_share;
+end;
+$$;
+
+-- Team: revoke a share. Idempotent; keeps the original revoked_at.
+create or replace function public.revoke_workspace_share(p_share uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'not authorized';
+  end if;
+  update public.workspace_shares
+     set revoked_at = now()
+   where id = p_share
+     and revoked_at is null;
+end;
+$$;
+
+-- Client: fetch a snapshot by token. Zero rows for an unknown, revoked or
+-- expired token — the caller can't tell which, so it learns nothing.
+-- (language sql: avoids plpgsql OUT-column/table-column name ambiguity.)
+create or replace function public.get_workspace_share(p_token text)
+returns table (workspace_name text, snapshot jsonb, schema_version int, expires_at timestamptz)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select s.workspace_name, s.snapshot, s.schema_version, s.expires_at
+    from public.workspace_shares s
+   where s.token = p_token
+     and s.revoked_at is null
+     and s.expires_at > now();
+$$;
+
+-- Client: leave a note against a valid share. Input is trimmed and length-
+-- capped here, and each share accepts at most 500 notes, so an anonymous
+-- holder of a link can't flood the table.
+create or replace function public.add_share_feedback(
+  p_token       text,
+  p_item_id     bigint,
+  p_item_name   text,
+  p_menu_name   text,
+  p_client_name text,
+  p_note        text
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_share  public.workspace_shares;
+  v_note   text := btrim(p_note);
+  v_client text := nullif(left(btrim(p_client_name), 100), '');
+begin
+  select * into v_share
+    from public.workspace_shares
+   where token = p_token
+     and revoked_at is null
+     and expires_at > now();
+  if not found then
+    raise exception 'link expired or invalid';
+  end if;
+
+  if v_note is null or v_note = '' then
+    raise exception 'note is required';
+  end if;
+  if length(v_note) > 2000 then
+    raise exception 'note is too long (max 2000 characters)';
+  end if;
+
+  if (select count(*) from public.share_feedback where share_id = v_share.id) >= 500 then
+    raise exception 'feedback limit reached';
+  end if;
+
+  insert into public.share_feedback (share_id, workspace_id, item_id, item_name, menu_name, client_name, note)
+  values (
+    v_share.id,
+    v_share.workspace_id,
+    p_item_id,
+    left(p_item_name, 200),
+    left(p_menu_name, 200),
+    v_client,
+    v_note
+  );
+end;
+$$;
+
+-- Function privileges: Postgres grants EXECUTE to PUBLIC by default and
+-- Supabase also grants it to anon/authenticated, so strip everything and grant
+-- back explicitly. Only the two token-gated RPCs are reachable by `anon`.
+revoke execute on function public.create_workspace_share(uuid) from public, anon, authenticated;
+revoke execute on function public.revoke_workspace_share(uuid) from public, anon, authenticated;
+revoke execute on function public.get_workspace_share(text)    from public, anon, authenticated;
+revoke execute on function public.add_share_feedback(text, bigint, text, text, text, text) from public, anon, authenticated;
+
+grant execute on function public.create_workspace_share(uuid) to authenticated;
+grant execute on function public.revoke_workspace_share(uuid) to authenticated;
+grant execute on function public.get_workspace_share(text)    to anon, authenticated;
+grant execute on function public.add_share_feedback(text, bigint, text, text, text, text) to anon, authenticated;
+
 -- -----------------------------------------------------------------------------
 -- BREAK-GLASS: promote the first/only admin. Idempotent and safe to re-run —
 -- if Microsoft sign-in ever creates a fresh auth.users row instead of linking to
