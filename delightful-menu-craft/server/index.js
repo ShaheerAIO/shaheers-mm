@@ -17,6 +17,11 @@ function main() {
   const pool = createPool(env);
   const uploads = createUploadSigner(env);
   if (uploads.missing.length) {
+    // A production container without these would serve menus whose images can't be uploaded.
+    const required = uploads.missing.filter((v) => v === 'S3_BUCKET' || v === 'ASSET_PUBLIC_BASE_URL');
+    if (env.NODE_ENV === 'production' && required.length) {
+      throw new Error(`${required.join(', ')} not set (required when NODE_ENV=production)`);
+    }
     console.warn(`Image uploads disabled: ${uploads.missing.join(', ')} not set`);
   }
   const distDir = path.resolve(env.DIST_DIR || path.join(__dirname, '..', 'dist'));

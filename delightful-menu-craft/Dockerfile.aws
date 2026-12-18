@@ -29,6 +29,8 @@ RUN chmod 644 /app/rds-ca.pem
 COPY server/package.json server/package-lock.json server/
 RUN cd server && npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY server/*.js server/
+COPY server/scripts/*.js server/scripts/
+COPY aws/db/schema.sql aws/db/
 COPY --from=web /app/dist dist
 
 USER node

@@ -108,9 +108,10 @@ function each.
 | `ASSET_PUBLIC_BASE_URL` | where uploaded images are read from: the CloudFront distribution in front of the private bucket, `https://aio-assets.internal.dev.aioapp.com` |
 | `DIST_DIR` | built SPA, default `../dist` relative to `server/` |
 
-Without `S3_BUCKET`, `AWS_REGION` and `ASSET_PUBLIC_BASE_URL` the server still
-starts and logs that uploads are disabled; signing then returns a 500
-envelope. S3 credentials come from the task role (`s3:PutObject` on
+With `NODE_ENV=production` (the image sets it) the server refuses to start
+without `S3_BUCKET` and `ASSET_PUBLIC_BASE_URL`. Otherwise, without `S3_BUCKET`,
+`AWS_REGION` and `ASSET_PUBLIC_BASE_URL` it still starts and logs that uploads
+are disabled; signing then returns a 500 envelope. S3 credentials come from the task role (`s3:PutObject` on
 `aio-assets-internal/ops-menu-manager/*`) through the SDK's default chain.
 
 Run locally against a Postgres that has `db/schema.sql` applied:
@@ -135,6 +136,30 @@ Without `TEST_DATABASE_URL` only the auth unit tests run.
 
 Image: `docker build -f Dockerfile.aws --platform linux/amd64 -t aio-ops-menu-manager .`
 from `delightful-menu-craft/` (builds the SPA with `VITE_BACKEND=aws` itself).
+
+### Schema and API login: `server/scripts/migrate.js`
+
+Connects as the database **owner** (`PGHOST`/`PGUSER`/`PGPASSWORD`/`PGDATABASE`
+or `DATABASE_URL`, plus `DB_SSL_CA`), and in one transaction applies
+`db/schema.sql`, creates the login `API_DB_USER` with password
+`API_DB_PASSWORD` (or resets the password if it exists), and grants it
+`menu_api` and `CONNECT` on the database. Idempotent; prints counts only.
+It does not copy any data (that is the cutover runbook below).
+
+The database is private to the VPC, so on AWS it runs as a one-off ECS task
+with the app image: task definition family `aio-ops-menu-manager-migrate`,
+command `node server/scripts/migrate.js`, `PGUSER=menu_owner`, and secrets
+`PGPASSWORD` ← `aio-ops-menu-manager/db:password`, `API_DB_USER` /
+`API_DB_PASSWORD` ← `aio-ops-menu-manager/api:username` / `:password`. Re-run
+it (with the new image tag) after any change to `schema.sql`:
+
+```bash
+aws ecs run-task --cluster aio-internal --launch-type FARGATE \
+  --task-definition aio-ops-menu-manager-migrate \
+  --network-configuration 'awsvpcConfiguration={subnets=[subnet-0531f337446d93c84,subnet-05a93604209a608ee,subnet-004516cb4f607fc27],securityGroups=[sg-08f73ab6f391b4884],assignPublicIp=DISABLED}'
+```
+
+Logs go to `/ecs/aio-ops-menu-manager`, stream prefix `migrate`.
 
 ## Still open (needs AWS access or a decision)
 
