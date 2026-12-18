@@ -1,6 +1,10 @@
 node_modules
+**/node_modules
 dist
 .git
 *.log
 .DS_Store
 bun.lockb
+# Local env files must never reach an image (Vite would bake VITE_* values in)
+.env*
+*.local

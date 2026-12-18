@@ -85,6 +85,57 @@ the largest `data` blob in the export.
 the 90s staleness window already covers that. If the AWS backend uses `fetch`,
 pass `keepalive: true` for `releaseLock`.
 
+## Server
+
+`server/` is that API, and it also serves the built SPA: one Express process
+per container (Node 22, `Dockerfile.aws`), deployed as ECS service
+`aio-ops-menu-manager` behind `aio-internal-alb` at
+`ops-menu-manager.internal.dev.aioapp.com` (ECR repo `aio-ops-menu-manager`,
+log group `/ecs/aio-ops-menu-manager`, RDS `aio-ops-menu-manager-db`, secrets
+under `aio-ops-menu-manager/*`). Routes are in `server/app.js`, one SQL
+function each.
+
+| Variable | |
+|---|---|
+| `DATABASE_URL`, or `PGHOST`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` | a login granted `menu_api` — never the owner |
+| `DB_SSL_CA` | CA bundle for TLS to RDS; the image sets `/app/rds-ca.pem`. Set it empty for a local non-TLS Postgres |
+| `PORT` | default `8080` |
+| `APP_ENV` | `production` \| `preview` \| `local`, passed to the browser via `/api/config` |
+| `AUTH_MODE` | `cognito` (default) \| `dev` (unsigned `dev:<base64url {"email"}>` tokens; refused when `NODE_ENV=production`) \| `off` (everyone 401) |
+| `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `COGNITO_IDP_NAME` | required in `cognito` mode. Only ID tokens whose `identities[].providerName` is `COGNITO_IDP_NAME` (Entra) are accepted; there is no break-glass account |
+| `COGNITO_DOMAIN` | hosted-UI domain without `https://`, for the browser |
+| `S3_BUCKET`, `AWS_REGION` | image uploads (`aio-assets-internal`, `us-west-2`). Keys always start `ops-menu-manager/menu/` |
+| `ASSET_PUBLIC_BASE_URL` | where uploaded images are read from: the CloudFront distribution in front of the private bucket, `https://aio-assets.internal.dev.aioapp.com` |
+| `DIST_DIR` | built SPA, default `../dist` relative to `server/` |
+
+Without `S3_BUCKET`, `AWS_REGION` and `ASSET_PUBLIC_BASE_URL` the server still
+starts and logs that uploads are disabled; signing then returns a 500
+envelope. S3 credentials come from the task role (`s3:PutObject` on
+`aio-assets-internal/ops-menu-manager/*`) through the SDK's default chain.
+
+Run locally against a Postgres that has `db/schema.sql` applied:
+
+```bash
+cd delightful-menu-craft && VITE_BACKEND=aws npm run build
+cd server && npm install
+AUTH_MODE=dev DATABASE_URL=postgres://api_login:…@127.0.0.1:5432/menu npm start
+```
+
+Tests run against a throwaway Postgres 16. The suite creates its own database
+and a login that holds only `menu_api`, and drops the database at the end:
+
+```bash
+docker run -d --rm --name mm-test-pg -e POSTGRES_PASSWORD=dev -p 127.0.0.1:5434:5432 postgres:16
+cd delightful-menu-craft/server
+TEST_DATABASE_URL=postgres://postgres:dev@127.0.0.1:5434/postgres npm test
+docker stop mm-test-pg
+```
+
+Without `TEST_DATABASE_URL` only the auth unit tests run.
+
+Image: `docker build -f Dockerfile.aws --platform linux/amd64 -t aio-ops-menu-manager .`
+from `delightful-menu-craft/` (builds the SPA with `VITE_BACKEND=aws` itself).
+
 ## Still open (needs AWS access or a decision)
 
 1. **API runtime** — API Gateway + Lambda + RDS Proxy, or one small service on

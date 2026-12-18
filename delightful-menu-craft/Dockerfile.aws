@@ -1,0 +1,36 @@
+# Ops Menu Manager on AWS — one container: the built SPA and the JSON API.
+# Runs as ECS service aio-ops-menu-manager behind aio-internal-alb
+# (ops-menu-manager.internal.dev.aioapp.com); image in ECR repo aio-ops-menu-manager.
+#
+#   npm run build   # optional local check; the image builds the SPA itself
+#   docker build -f Dockerfile.aws --platform linux/amd64 -t aio-ops-menu-manager .
+#
+# The dev-only Dockerfile / docker-compose.yml next to this file are unrelated.
+
+# ── 1. Build the SPA against the AWS backend ─────────────────────────────────
+FROM node:22-alpine AS web
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY . .
+RUN VITE_BACKEND=aws npm run build
+
+# ── 2. Runtime: server + dist + RDS CA, non-root ─────────────────────────────
+FROM node:22-alpine
+ENV NODE_ENV=production \
+    PORT=8080 \
+    DB_SSL_CA=/app/rds-ca.pem
+WORKDIR /app
+
+# Amazon RDS certificate authorities, so the database connection is verified.
+ADD https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /app/rds-ca.pem
+RUN chmod 644 /app/rds-ca.pem
+
+COPY server/package.json server/package-lock.json server/
+RUN cd server && npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+COPY server/*.js server/
+COPY --from=web /app/dist dist
+
+USER node
+EXPOSE 8080
+CMD ["node", "server/index.js"]
