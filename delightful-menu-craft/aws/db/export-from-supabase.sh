@@ -18,9 +18,11 @@ psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -q <<SQL
 \copy (select id, email, role, created_at from public.profiles order by created_at) to '$OUT/profiles.csv' with (format csv, header)
 \copy (select id, name, data, schema_version, version, created_by, updated_by, created_at, updated_at from public.workspaces order by created_at) to '$OUT/workspaces.csv' with (format csv, header)
 \copy (select id, workspace_id, workspace_name, action, version, user_id, user_email, created_at from public.audit_log order by id) to '$OUT/audit_log.csv' with (format csv, header)
+\copy (select id, token, workspace_id, workspace_name, snapshot, schema_version, created_by, created_at, expires_at, revoked_at from public.workspace_shares order by created_at) to '$OUT/workspace_shares.csv' with (format csv, header)
+\copy (select id, share_id, workspace_id, item_id, item_name, menu_name, client_name, note, created_at, resolved_at, resolved_by from public.share_feedback order by id) to '$OUT/share_feedback.csv' with (format csv, header)
 SQL
 
-for f in auth_users profiles workspaces audit_log; do
-  printf '%-12s %s rows\n' "$f" "$(($(wc -l < "$OUT/$f.csv") - 1))"
+for f in auth_users profiles workspaces audit_log workspace_shares share_feedback; do
+  printf '%-16s %s rows\n' "$f" "$(($(wc -l < "$OUT/$f.csv") - 1))"
 done
-echo "Wrote $OUT. It contains every menu and user email — keep it out of git."
+echo "Wrote $OUT. It contains every menu, user email and live share token — keep it out of git."

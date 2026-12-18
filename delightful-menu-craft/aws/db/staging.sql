@@ -39,3 +39,30 @@ create table supabase_export.audit_log (
   user_email     text,
   created_at     timestamptz
 );
+
+create table supabase_export.workspace_shares (
+  id             uuid primary key,
+  token          text,
+  workspace_id   uuid,
+  workspace_name text,
+  snapshot       jsonb,
+  schema_version int,
+  created_by     uuid,
+  created_at     timestamptz,
+  expires_at     timestamptz,
+  revoked_at     timestamptz
+);
+
+create table supabase_export.share_feedback (
+  id           bigint primary key,
+  share_id     uuid,
+  workspace_id uuid,
+  item_id      bigint,
+  item_name    text,
+  menu_name    text,
+  client_name  text,
+  note         text,
+  created_at   timestamptz,
+  resolved_at  timestamptz,
+  resolved_by  uuid
+);

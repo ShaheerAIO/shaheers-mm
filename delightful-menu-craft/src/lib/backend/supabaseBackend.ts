@@ -1,8 +1,23 @@
 import type { User } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured, oauthError } from '@/lib/supabase';
-import type { AppUser, Backend, LockState, ProfileRow, UserRole, WorkspaceMeta, WorkspaceRow } from './types';
+import type {
+  AppUser,
+  Backend,
+  LockState,
+  ProfileRow,
+  ShareFeedbackRow,
+  SharedSnapshotRow,
+  ShareRow,
+  UserRole,
+  WorkspaceMeta,
+  WorkspaceRow,
+} from './types';
 
 const META_COLS = 'id, name, version, updated_at, updated_by, created_by, locked_by, locked_by_email, locked_at';
+/** Share list columns — deliberately excludes the heavy `snapshot` blob. */
+const SHARE_COLS = 'id, token, workspace_id, workspace_name, created_at, expires_at, revoked_at';
+const FEEDBACK_COLS =
+  'id, share_id, workspace_id, item_id, item_name, menu_name, client_name, note, created_at, resolved_at';
 
 const CLEARED_LOCK = {
   locked_by: null,
@@ -219,6 +234,68 @@ export const supabaseBackend: Backend = {
 
   async removeUser(userId) {
     await invoke('remove-user', { userId });
+  },
+
+  // Client preview links. `anon` has no table access to either share table
+  // (see the "Client preview links" section of supabase/schema.sql); the
+  // signed-out calls go through the token-checked RPCs.
+  async createShare(workspaceId) {
+    const { data, error } = await supabase.rpc('create_workspace_share', { p_workspace: workspaceId });
+    if (error) throw new Error(error.message);
+    const { id, token, workspace_id, workspace_name, created_at, expires_at, revoked_at } = data as ShareRow;
+    return { id, token, workspace_id, workspace_name, created_at, expires_at, revoked_at };
+  },
+
+  async listShares(workspaceId) {
+    const { data, error } = await supabase
+      .from('workspace_shares')
+      .select(SHARE_COLS)
+      .eq('workspace_id', workspaceId)
+      .order('created_at', { ascending: false });
+    if (error) throw new Error(error.message);
+    return (data ?? []) as ShareRow[];
+  },
+
+  async revokeShare(shareId) {
+    const { error } = await supabase.rpc('revoke_workspace_share', { p_share: shareId });
+    if (error) throw new Error(error.message);
+  },
+
+  async getSharedSnapshot(token) {
+    const { data, error } = await supabase.rpc('get_workspace_share', { p_token: token });
+    if (error) throw new Error(error.message);
+    return (data as SharedSnapshotRow[] | null)?.[0] ?? null;
+  },
+
+  async addShareFeedback(token, f) {
+    const { error } = await supabase.rpc('add_share_feedback', {
+      p_token: token,
+      p_item_id: f.itemId,
+      p_item_name: f.itemName,
+      p_menu_name: f.menuName,
+      p_client_name: f.clientName,
+      p_note: f.note,
+    });
+    if (error) throw new Error(error.message);
+  },
+
+  async listShareFeedback(workspaceId) {
+    const { data, error } = await supabase
+      .from('share_feedback')
+      .select(FEEDBACK_COLS)
+      .eq('workspace_id', workspaceId)
+      .order('created_at', { ascending: false });
+    if (error) throw new Error(error.message);
+    return (data ?? []) as ShareFeedbackRow[];
+  },
+
+  async setShareFeedbackResolved(id, resolved) {
+    const resolvedBy = resolved ? (await me()).id : null;
+    const { error } = await supabase
+      .from('share_feedback')
+      .update({ resolved_at: resolved ? new Date().toISOString() : null, resolved_by: resolvedBy })
+      .eq('id', id);
+    if (error) throw new Error(error.message);
   },
 
   async getSignedUploadUrl(request) {

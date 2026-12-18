@@ -14,7 +14,7 @@ set -euo pipefail
 IN="${1:-./supabase-export}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
-for f in auth_users profiles workspaces audit_log; do
+for f in auth_users profiles workspaces audit_log workspace_shares share_feedback; do
   [[ -f "$IN/$f.csv" ]] || { echo "Missing $IN/$f.csv — run export-from-supabase.sh first." >&2; exit 1; }
 done
 
@@ -33,6 +33,8 @@ end;
 \copy supabase_export.profiles from '$IN/profiles.csv' with (format csv, header)
 \copy supabase_export.workspaces from '$IN/workspaces.csv' with (format csv, header)
 \copy supabase_export.audit_log from '$IN/audit_log.csv' with (format csv, header)
+\copy supabase_export.workspace_shares from '$IN/workspace_shares.csv' with (format csv, header)
+\copy supabase_export.share_feedback from '$IN/share_feedback.csv' with (format csv, header)
 \i '$HERE/import-from-supabase.sql'
 drop schema supabase_export cascade;
 SQL
@@ -41,4 +43,6 @@ psql "$AWS_DB_URL" -q -c "
   select 'users' as table, count(*) from public.users
   union all select 'admins', count(*) from public.profiles where role = 'admin'
   union all select 'workspaces', count(*) from public.workspaces
-  union all select 'audit_log', count(*) from public.audit_log;"
+  union all select 'audit_log', count(*) from public.audit_log
+  union all select 'workspace_shares', count(*) from public.workspace_shares
+  union all select 'share_feedback', count(*) from public.share_feedback;"

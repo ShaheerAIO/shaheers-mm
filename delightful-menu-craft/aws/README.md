@@ -11,7 +11,9 @@ AWS side, built so the parts that need AWS credentials are as small as possible.
   function that takes the caller's user id explicitly. The API's login role
   (`menu_api`) can execute those functions and has no table access.
 - **`db/export-from-supabase.sh` → `db/import-to-aws.sh`** — moves users, roles,
-  workspaces and audit history. User ids are kept, so nothing is remapped.
+  workspaces, audit history, client preview links and their feedback. User ids
+  are kept, so nothing is remapped. Share tokens are kept too, so links already
+  sent to clients keep working until they expire.
 - **`db/test/`** — runs the schema and the import against an in-process
   Postgres and exercises every function: `cd aws/db && npm install && npm test`.
 - **`src/lib/backend/`** — the app's only route to a server. `types.ts` is the
@@ -57,7 +59,20 @@ then call one function. Map SQLSTATE `42501` → 403, `22023` → 400, `P0002` �
 | `listProfiles` | `list_profiles()` |
 | `setUserRole` | `set_user_role(caller, user, role)` |
 | `removeUser` | `remove_user(caller, user)` |
+| `createShare` | `create_workspace_share(caller, workspace)` |
+| `listShares` | `list_workspace_shares(caller, workspace)` |
+| `revokeShare` | `revoke_workspace_share(caller, share)` |
+| `getSharedSnapshot` | `get_workspace_share(token)` — **no sign-in**; zero rows for an unknown, revoked or expired token |
+| `addShareFeedback` | `add_share_feedback(token, item_id, item_name, menu_name, client_name, note)` — **no sign-in** |
+| `listShareFeedback` | `list_share_feedback(caller, workspace)` |
+| `setShareFeedbackResolved` | `set_share_feedback_resolved(caller, id, resolved)` |
 | `getSignedUploadUrl` | none — port `supabase/functions/get-signed-upload-url` |
+
+Client preview links are opened by restaurant owners who never sign in. The API
+must serve `getSharedSnapshot` and `addShareFeedback` without an identity token and must
+not call `sign_in` for them; the share token in the request is the only credential.
+Every other share function rejects a null or unknown caller (`42501`). The
+`/share/:token` route must load without a session, like `/login`.
 
 The upload signer ports almost unchanged: replace its Supabase token check with
 the API's, and drop the access-key secrets in favour of the function's IAM role

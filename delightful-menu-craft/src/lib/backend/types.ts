@@ -44,6 +44,47 @@ export type SaveResult =
   /** Someone else holds the lock; nothing was written. */
   | { outcome: 'not_editor' };
 
+/** A client preview link, without its snapshot blob. */
+export interface ShareRow {
+  id: string;
+  token: string;
+  workspace_id: string;
+  workspace_name: string;
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+}
+
+/** What a link's holder sees: the frozen copy of the workspace. */
+export interface SharedSnapshotRow {
+  workspace_name: string;
+  snapshot: unknown;
+  schema_version: number;
+  expires_at: string;
+}
+
+export interface ShareFeedbackRow {
+  id: number;
+  share_id: string;
+  workspace_id: string;
+  item_id: number | null;
+  item_name: string | null;
+  menu_name: string | null;
+  client_name: string | null;
+  note: string;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export interface NewShareFeedback {
+  /** null = general feedback, not about one item. */
+  itemId: number | null;
+  itemName: string | null;
+  menuName: string | null;
+  clientName: string | null;
+  note: string;
+}
+
 export interface SignedUploadRequest {
   name: string;
   folder: string;
@@ -52,7 +93,8 @@ export interface SignedUploadRequest {
 
 /**
  * Everything the app needs from a server. Methods act as the signed-in user —
- * the server derives the caller from the session, never from an argument — and
+ * the server derives the caller from the session, never from an argument —
+ * except getSharedSnapshot and addShareFeedback, which work signed out. All
  * throw an Error with a user-readable message on failure. Each data method
  * maps to one function in aws/db/schema.sql.
  */
@@ -96,6 +138,21 @@ export interface Backend {
   listProfiles(): Promise<ProfileRow[]>;
   setUserRole(userId: string, role: UserRole): Promise<void>;
   removeUser(userId: string): Promise<void>;
+
+  /** Snapshots the workspace's current saved data into a new 10-day link. */
+  createShare(workspaceId: string): Promise<ShareRow>;
+  /** Newest first. */
+  listShares(workspaceId: string): Promise<ShareRow[]>;
+  /** Idempotent. */
+  revokeShare(shareId: string): Promise<void>;
+  /** No sign-in needed. Null when the token is unknown, revoked or expired. */
+  getSharedSnapshot(token: string): Promise<SharedSnapshotRow | null>;
+  /** No sign-in needed. The server trims and length-caps the input. */
+  addShareFeedback(token: string, feedback: NewShareFeedback): Promise<void>;
+  /** Feedback across all of the workspace's links, newest first. */
+  listShareFeedback(workspaceId: string): Promise<ShareFeedbackRow[]>;
+  /** Records the caller as the resolver; `false` reopens the note. */
+  setShareFeedbackResolved(id: number, resolved: boolean): Promise<void>;
 
   /** Returns the raw response envelope; categoryImageUpload validates it. */
   getSignedUploadUrl(request: SignedUploadRequest): Promise<unknown>;

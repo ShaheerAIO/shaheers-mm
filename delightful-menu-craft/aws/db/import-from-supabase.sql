@@ -81,4 +81,31 @@ select setval(
   false
 );
 
+-- Client preview links keep their tokens, ids and timestamps, so links already
+-- sent to clients keep working (until their original expiry) after cutover.
+insert into public.workspace_shares (
+  id, token, workspace_id, workspace_name, snapshot, schema_version,
+  created_by, created_at, expires_at, revoked_at
+)
+select s.id, s.token, s.workspace_id, s.workspace_name, s.snapshot, s.schema_version,
+       cb.new_id, s.created_at, s.expires_at, s.revoked_at
+  from supabase_export.workspace_shares s
+  left join user_map cb on cb.old_id = s.created_by;
+
+insert into public.share_feedback (
+  id, share_id, workspace_id, item_id, item_name, menu_name, client_name, note,
+  created_at, resolved_at, resolved_by
+)
+overriding system value
+select f.id, f.share_id, f.workspace_id, f.item_id, f.item_name, f.menu_name, f.client_name, f.note,
+       f.created_at, f.resolved_at, rb.new_id
+  from supabase_export.share_feedback f
+  left join user_map rb on rb.old_id = f.resolved_by;
+
+select setval(
+  pg_get_serial_sequence('public.share_feedback', 'id'),
+  coalesce((select max(id) from public.share_feedback), 0) + 1,
+  false
+);
+
 commit;

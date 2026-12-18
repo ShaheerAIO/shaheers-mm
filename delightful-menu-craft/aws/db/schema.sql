@@ -540,6 +540,253 @@ end;
 $$;
 
 -- =============================================================================
+-- Client preview links (frozen workspace snapshots + client feedback)
+-- =============================================================================
+-- A signed-in team member mints a link to a FROZEN COPY of a workspace. The
+-- client who opens it is NOT signed in, so the API calls the two token-gated
+-- functions (get_workspace_share, add_share_feedback) without a caller. They
+-- check the token, revocation and the 10-day expiry here. Knowing a token gets
+-- you exactly one snapshot; there is no way to enumerate shares or read live
+-- workspace data. Every other share function requires a known caller.
+--
+-- None of this writes to `workspaces`, so the audit trigger and the
+-- optimistic-concurrency version are untouched by sharing.
+
+-- gen_random_bytes() for tokens. Kept in its own schema (as on Supabase) so its
+-- functions stay out of `public`, where menu_api's grants are managed. Creating
+-- it on RDS needs the database owner (rds_superuser), which import-to-aws.sh uses.
+create schema if not exists extensions;
+create extension if not exists pgcrypto with schema extensions;
+
+create table if not exists public.workspace_shares (
+  id             uuid primary key default gen_random_uuid(),
+  token          text not null unique,                 -- 256-bit random, base64url
+  workspace_id   uuid not null references public.workspaces(id) on delete cascade,
+  workspace_name text not null,                        -- name at snapshot time
+  snapshot       jsonb not null,                       -- copy of workspaces.data, frozen
+  schema_version int  not null,                        -- store version the snapshot was written with
+  created_by     uuid references public.users(id) on delete set null,
+  created_at     timestamptz not null default now(),
+  expires_at     timestamptz not null default now() + interval '10 days',
+  revoked_at     timestamptz
+);
+create index if not exists workspace_shares_workspace_idx on public.workspace_shares (workspace_id);
+
+create table if not exists public.share_feedback (
+  id           bigint generated always as identity primary key,
+  share_id     uuid not null references public.workspace_shares(id) on delete cascade,
+  workspace_id uuid not null,          -- denormalized from the share, for listing per workspace
+  item_id      bigint,                 -- null = general feedback (bigint: imported POS ids can be large)
+  item_name    text,                   -- labels captured at feedback time, so notes stay
+  menu_name    text,                   --   readable even if the item is later renamed/deleted
+  client_name  text,
+  note         text not null,
+  created_at   timestamptz not null default now(),
+  resolved_at  timestamptz,
+  resolved_by  uuid references public.users(id) on delete set null
+);
+create index if not exists share_feedback_workspace_idx on public.share_feedback (workspace_id);
+create index if not exists share_feedback_share_idx     on public.share_feedback (share_id);
+
+create or replace function public.app_require_user(p_caller uuid)
+returns void
+language plpgsql
+stable
+as $$
+begin
+  if p_caller is null or not exists (select 1 from public.users where id = p_caller) then
+    raise exception 'Not signed in.' using errcode = '42501';
+  end if;
+end;
+$$;
+
+-- Team: mint a share from the workspace's CURRENT saved data. Copies `data`
+-- server-side (not from the client) so the snapshot is exactly what's in the
+-- database. Token = 32 random bytes as base64url, no padding. The returned row
+-- omits the snapshot blob.
+create or replace function public.create_workspace_share(p_caller uuid, p_workspace uuid)
+returns table (
+  id uuid, token text, workspace_id uuid, workspace_name text,
+  created_at timestamptz, expires_at timestamptz, revoked_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = public, extensions, pg_temp
+as $$
+#variable_conflict use_column
+begin
+  perform public.app_require_user(p_caller);
+  if not exists (select 1 from public.workspaces w where w.id = p_workspace) then
+    raise exception 'Workspace not found' using errcode = 'P0002';
+  end if;
+
+  return query
+    insert into public.workspace_shares (token, workspace_id, workspace_name, snapshot, schema_version, created_by)
+    select
+      -- base64 → base64url; translate() also drops any line breaks encode() adds.
+      rtrim(translate(encode(gen_random_bytes(32), 'base64'), E'+/\n\r', '-_'), '='),
+      w.id, w.name, w.data, w.schema_version, p_caller
+      from public.workspaces w
+     where w.id = p_workspace
+    returning workspace_shares.id, workspace_shares.token, workspace_shares.workspace_id,
+              workspace_shares.workspace_name, workspace_shares.created_at,
+              workspace_shares.expires_at, workspace_shares.revoked_at;
+end;
+$$;
+
+-- Team: a workspace's shares, newest first, without the snapshot blob.
+create or replace function public.list_workspace_shares(p_caller uuid, p_workspace uuid)
+returns table (
+  id uuid, token text, workspace_id uuid, workspace_name text,
+  created_at timestamptz, expires_at timestamptz, revoked_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+#variable_conflict use_column
+begin
+  perform public.app_require_user(p_caller);
+  return query
+    select s.id, s.token, s.workspace_id, s.workspace_name, s.created_at, s.expires_at, s.revoked_at
+      from public.workspace_shares s
+     where s.workspace_id = p_workspace
+     order by s.created_at desc;
+end;
+$$;
+
+-- Team: revoke a share. Idempotent; keeps the original revoked_at.
+create or replace function public.revoke_workspace_share(p_caller uuid, p_share uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  perform public.app_require_user(p_caller);
+  update public.workspace_shares
+     set revoked_at = now()
+   where id = p_share
+     and revoked_at is null;
+end;
+$$;
+
+-- Client (no caller): fetch a snapshot by token. Zero rows for an unknown,
+-- revoked or expired token — the caller can't tell which, so it learns nothing.
+create or replace function public.get_workspace_share(p_token text)
+returns table (workspace_name text, snapshot jsonb, schema_version int, expires_at timestamptz)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select s.workspace_name, s.snapshot, s.schema_version, s.expires_at
+    from public.workspace_shares s
+   where s.token = p_token
+     and s.revoked_at is null
+     and s.expires_at > now();
+$$;
+
+-- Client (no caller): leave a note against a valid share. Input is trimmed and
+-- length-capped here, and each share accepts at most 500 notes, so an anonymous
+-- holder of a link can't flood the table. The share row is locked while
+-- counting so concurrent notes can't overshoot the cap.
+create or replace function public.add_share_feedback(
+  p_token       text,
+  p_item_id     bigint,
+  p_item_name   text,
+  p_menu_name   text,
+  p_client_name text,
+  p_note        text
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_share  public.workspace_shares;
+  v_note   text := btrim(p_note);
+  v_client text := nullif(left(btrim(p_client_name), 100), '');
+begin
+  select * into v_share
+    from public.workspace_shares
+   where token = p_token
+     and revoked_at is null
+     and expires_at > now()
+     for update;
+  if not found then
+    raise exception 'link expired or invalid' using errcode = 'P0002';
+  end if;
+
+  if v_note is null or v_note = '' then
+    raise exception 'note is required' using errcode = '22023';
+  end if;
+  if length(v_note) > 2000 then
+    raise exception 'note is too long (max 2000 characters)' using errcode = '22023';
+  end if;
+
+  if (select count(*) from public.share_feedback where share_id = v_share.id) >= 500 then
+    raise exception 'feedback limit reached' using errcode = '22023';
+  end if;
+
+  insert into public.share_feedback (share_id, workspace_id, item_id, item_name, menu_name, client_name, note)
+  values (
+    v_share.id,
+    v_share.workspace_id,
+    p_item_id,
+    left(p_item_name, 200),
+    left(p_menu_name, 200),
+    v_client,
+    v_note
+  );
+end;
+$$;
+
+-- Team: a workspace's feedback across all its shares, newest first.
+create or replace function public.list_share_feedback(p_caller uuid, p_workspace uuid)
+returns table (
+  id bigint, share_id uuid, workspace_id uuid, item_id bigint, item_name text, menu_name text,
+  client_name text, note text, created_at timestamptz, resolved_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+#variable_conflict use_column
+begin
+  perform public.app_require_user(p_caller);
+  return query
+    select f.id, f.share_id, f.workspace_id, f.item_id, f.item_name, f.menu_name,
+           f.client_name, f.note, f.created_at, f.resolved_at
+      from public.share_feedback f
+     where f.workspace_id = p_workspace
+     order by f.created_at desc;
+end;
+$$;
+
+-- Team: mark a note resolved (recording who) or reopen it.
+create or replace function public.set_share_feedback_resolved(p_caller uuid, p_id bigint, p_resolved boolean)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  perform public.app_require_user(p_caller);
+  update public.share_feedback
+     set resolved_at = case when p_resolved then now() end,
+         resolved_by = case when p_resolved then p_caller end
+   where id = p_id;
+  if not found then
+    raise exception 'Feedback not found' using errcode = 'P0002';
+  end if;
+end;
+$$;
+
+-- =============================================================================
 -- API role
 -- =============================================================================
 -- menu_api is a NOLOGIN group role. Create the API's login user separately and
@@ -574,5 +821,12 @@ grant execute on function
   public.get_role(uuid),
   public.list_profiles(),
   public.set_user_role(uuid, uuid, text),
-  public.remove_user(uuid, uuid)
+  public.remove_user(uuid, uuid),
+  public.create_workspace_share(uuid, uuid),
+  public.list_workspace_shares(uuid, uuid),
+  public.revoke_workspace_share(uuid, uuid),
+  public.get_workspace_share(text),
+  public.add_share_feedback(text, bigint, text, text, text, text),
+  public.list_share_feedback(uuid, uuid),
+  public.set_share_feedback_resolved(uuid, bigint, boolean)
 to menu_api;

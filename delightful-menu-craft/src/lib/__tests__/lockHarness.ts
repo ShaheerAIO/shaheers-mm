@@ -9,7 +9,16 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { vi } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
-import type { Backend, LockState, WorkspaceMeta, WorkspaceRow } from '@/lib/backend';
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
+import type {
+  Backend,
+  LockState,
+  ShareFeedbackRow,
+  SharedSnapshotRow,
+  ShareRow,
+  WorkspaceMeta,
+  WorkspaceRow,
+} from '@/lib/backend';
 import type { Menu } from '@/types/menu';
 
 export interface TestUser {
@@ -21,7 +30,7 @@ export interface TestUser {
 const SCHEMA = readFileSync(path.resolve(__dirname, '../../../aws/db/schema.sql'), 'utf8');
 
 export async function createDb(): Promise<{ db: PGlite; users: Record<'admin' | 'alice' | 'bob', TestUser> }> {
-  const db = new PGlite();
+  const db = new PGlite({ extensions: { pgcrypto } });
   await db.exec(SCHEMA);
   const signIn = async (email: string, role: 'admin' | 'member'): Promise<TestUser> => {
     const { rows } = await db.query<{ id: string }>('select id from sign_in($1, $2)', [`sub-${email}`, email]);
@@ -101,6 +110,18 @@ export function pgBackend(db: PGlite, user: TestUser) {
     listProfiles: () => rows('select * from list_profiles()'),
     setUserRole: (u, role) => call('select set_user_role($1, $2, $3)', [user.id, u, role]),
     removeUser: (u) => call('select remove_user($1, $2)', [user.id, u]),
+    createShare: async (id) => (await rows<ShareRow>('select * from create_workspace_share($1, $2)', [user.id, id]))[0],
+    listShares: (id) => rows<ShareRow>('select * from list_workspace_shares($1, $2)', [user.id, id]),
+    revokeShare: (id) => call('select revoke_workspace_share($1, $2)', [user.id, id]),
+    getSharedSnapshot: async (token) =>
+      (await rows<SharedSnapshotRow>('select * from get_workspace_share($1)', [token]))[0] ?? null,
+    addShareFeedback: (token, f) =>
+      call('select add_share_feedback($1, $2, $3, $4, $5, $6)', [
+        token, f.itemId, f.itemName, f.menuName, f.clientName, f.note,
+      ]),
+    listShareFeedback: (id) => rows<ShareFeedbackRow>('select * from list_share_feedback($1, $2)', [user.id, id]),
+    setShareFeedbackResolved: (id, resolved) =>
+      call('select set_share_feedback_resolved($1, $2, $3)', [user.id, id, resolved]),
     getSignedUploadUrl: async () => ({}),
   };
 
