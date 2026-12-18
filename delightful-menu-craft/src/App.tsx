@@ -11,6 +11,7 @@ import Login from "./pages/Login";
 import Workspaces from "./pages/Workspaces";
 import Team from "./pages/Team";
 import NotFound from "./pages/NotFound";
+import SharePreview from "./pages/SharePreview";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import {
   useWorkspaceSession,
@@ -107,6 +108,7 @@ const App = () => (
                 }
               />
               {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
+              <Route path="/share/:token" element={<SharePreview />} />
               <Route path="*" element={<NotFound />} />
             </Routes>
           </AuthProvider>

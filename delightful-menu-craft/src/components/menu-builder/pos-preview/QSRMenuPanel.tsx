@@ -3,6 +3,7 @@ import { useMenuStore } from '@/store/menuStore';
 import { cn } from '@/lib/utils';
 import { shortenName } from '@/lib/shortenName';
 import type { Item } from '@/types/menu';
+import { ItemNoteBadge } from '@/contexts/ShareFeedbackContext';
 import { POS_TILE_HEIGHT, POS_TILE_WIDTH } from './posTileStyles';
 import { isAvailableOnChannelAt } from '@/lib/visibility';
 import { collectCategorySubtreeIds } from '@/lib/categoryTree';
@@ -120,7 +121,7 @@ function ItemTile({
       onClick={onClick}
       disabled={isUnavailable}
       className={cn(
-        `${POS_TILE_WIDTH} ${POS_TILE_HEIGHT} rounded-lg box-border flex flex-col items-stretch justify-between px-2.5 py-2.5 text-left transition-colors shrink-0`,
+        `relative ${POS_TILE_WIDTH} ${POS_TILE_HEIGHT} rounded-lg box-border flex flex-col items-stretch justify-between px-2.5 py-2.5 text-left transition-colors shrink-0`,
         'bg-[hsl(var(--pos-menu-tile))] border border-zinc-700/80',
         'hover:border-zinc-500 hover:bg-zinc-800/80',
         isUnavailable && 'opacity-45 border-red-900/50 cursor-not-allowed',
@@ -138,6 +139,7 @@ function ItemTile({
       <span className="text-[11px] font-semibold text-[hsl(var(--pos-accent-muted))] tabular-nums shrink-0">
         ${item.itemPrice.toFixed(2)}
       </span>
+      <ItemNoteBadge item={item} />
     </button>
   );
 }

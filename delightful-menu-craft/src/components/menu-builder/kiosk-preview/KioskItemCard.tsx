@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { cn } from '@/lib/utils';
 import { UtensilsCrossed } from 'lucide-react';
 import type { Item } from '@/types/menu';
+import { ItemNoteBadge } from '@/contexts/ShareFeedbackContext';
 
 interface KioskItemCardProps {
   item: Item;
@@ -20,7 +21,7 @@ export function KioskItemCard({ item, onClick }: KioskItemCardProps) {
       onClick={onClick}
       disabled={isUnavailable}
       className={cn(
-        'group flex flex-col overflow-hidden rounded-2xl bg-white text-left shadow-sm ring-1 ring-black/5 transition-shadow',
+        'group relative flex flex-col overflow-hidden rounded-2xl bg-white text-left shadow-sm ring-1 ring-black/5 transition-shadow',
         isUnavailable ? 'cursor-not-allowed opacity-50' : 'hover:shadow-md',
       )}
     >
@@ -53,6 +54,7 @@ export function KioskItemCard({ item, onClick }: KioskItemCardProps) {
           ${item.itemPrice.toFixed(2)}
         </span>
       </div>
+      <ItemNoteBadge item={item} />
     </button>
   );
 }

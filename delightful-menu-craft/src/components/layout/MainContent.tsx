@@ -5,6 +5,7 @@ import { StationsContent } from '@/components/stations/StationsContent';
 import { SettingsContent } from '@/components/settings/SettingsContent';
 import { CategoriesContent } from '@/components/categories/CategoriesContent';
 import { ArchiveContent } from '@/components/archive/ArchiveContent';
+import { FeedbackContent } from '@/components/feedback/FeedbackContent';
 import { ReadOnlyFieldset } from '@/components/ReadOnlyFieldset';
 
 export function MainContent() {
@@ -26,6 +27,7 @@ export function MainContent() {
       {activeTab === 'archive' && (
         <ReadOnlyFieldset><ArchiveContent /></ReadOnlyFieldset>
       )}
+      {activeTab === 'feedback' && <FeedbackContent />}
       {activeTab === 'settings' && (
         <ReadOnlyFieldset><SettingsContent /></ReadOnlyFieldset>
       )}

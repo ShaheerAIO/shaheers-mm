@@ -6,12 +6,13 @@ import { exportToExcel } from '@/lib/excelExporter';
 import { DEFAULT_MENU_COLOR } from '@/lib/posColors';
 import { defaultVisibility } from '@/lib/visibility';
 import { toast } from 'sonner';
-import { Upload, Download, FilePlus, Plus, Trash2, Pencil, ChevronDown, FolderOpen, LogOut, Check, Loader2, AlertTriangle, Moon, Sun } from 'lucide-react';
+import { Upload, Download, FilePlus, Plus, Trash2, Pencil, ChevronDown, FolderOpen, LogOut, Check, Loader2, AlertTriangle, Moon, Sun, Share2 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { useNavigate } from 'react-router-dom';
 import { useWorkspaceSession, closeWorkspace, useIsReadOnly, renameWorkspace } from '@/lib/workspaceSync';
 import { useAuth } from '@/contexts/AuthContext';
 import { Eye } from 'lucide-react';
+import { ShareLinkDialog } from './ShareLinkDialog';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -111,6 +112,7 @@ export function TopBar() {
     }
   };
 
+  const [shareOpen, setShareOpen] = useState(false);
   const [confirmNewOpen, setConfirmNewOpen] = useState(false);
   const [confirmDeleteMenuOpen, setConfirmDeleteMenuOpen] = useState(false);
   const [menuDropdownOpen, setMenuDropdownOpen] = useState(false);
@@ -358,6 +360,8 @@ export function TopBar() {
             Kiosk Preview
           </button>
         </div>
+
+        <ShareLinkDialog open={shareOpen} onOpenChange={setShareOpen} />
       </div>
 
       {/* Menu Selector */}
@@ -444,6 +448,16 @@ export function TopBar() {
             </div>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={() => setShareOpen(true)}
+          title="Share with client"
+          aria-label="Share with client"
+          className={APPBAR_ICON}
+        >
+          <Share2 className="w-4 h-4" />
+        </button>
 
         <button
           type="button"

@@ -5,6 +5,7 @@ import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useAuth, takeAuthRedirect } from '@/contexts/AuthContext';
+import aioMark from '@/assets/aio-mark.svg';
 import { backend } from '@/lib/backend';
 
 const { isConfigured, authRedirectError } = backend;
@@ -81,8 +82,8 @@ export default function Login() {
     <div className="flex min-h-screen items-center justify-center bg-background p-4">
       <div className="w-full max-w-sm">
         <div className="mb-5 flex flex-col gap-1.5">
-          <div className="text-[18px] tracking-tight">
-            <span className="brand-aio">AIO</span>{' '}
+          <div className="flex items-center gap-3 text-[18px] tracking-tight">
+            <img src={aioMark} alt="AIO" className="h-8 w-auto" />
             <span className="font-semibold text-ink">Menu Manager</span>
           </div>
           <p className="aio-sub">Build a menu once, ship it to every channel.</p>
