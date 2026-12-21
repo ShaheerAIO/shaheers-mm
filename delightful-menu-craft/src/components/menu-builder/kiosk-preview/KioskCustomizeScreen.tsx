@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import { useMenuStore } from '@/store/menuStore';
 import { cn } from '@/lib/utils';
 import { ChevronLeft, Minus, Plus, UtensilsCrossed } from 'lucide-react';
-import type { Item, Modifier } from '@/types/menu';
+import type { Item, Modifier, ModifierOption } from '@/types/menu';
+import { ModifierNoteBadge, OptionNoteBadge } from '@/contexts/ShareFeedbackContext';
 import { effectiveUnitPrice } from '@/lib/posPricing';
 import {
   PIZZA_SIDES,
@@ -264,7 +265,7 @@ export function KioskCustomizeScreen({
    *  branch is untouched, so its chips are greyed until a slot frees. */
   const renderOptionChip = (
     mod: Modifier,
-    o: { modifierOptionId: number; option?: { posDisplayName?: string; optionName?: string }; maxQtyPerOption?: number; maxLimit: number },
+    o: { modifierOptionId: number; option?: ModifierOption; maxQtyPerOption?: number; maxLimit: number },
     blocked = false,
   ) => {
     const { modifierOptionId, option, maxQtyPerOption = 1, maxLimit } = o;
@@ -281,7 +282,7 @@ export function KioskCustomizeScreen({
         <div
           key={modifierOptionId}
           className={cn(
-            'flex items-center gap-2 rounded-xl border px-3 py-2 text-sm font-medium transition-colors',
+            'relative flex items-center gap-2 rounded-xl border px-3 py-2 text-sm font-medium transition-colors',
             isSelected ? 'border-[#ED7C69] bg-[#ED7C69]/8 text-[#ED7C69]' : 'border-black/15 bg-white text-[#242528]',
             blocked && 'opacity-40',
           )}
@@ -309,13 +310,14 @@ export function KioskCustomizeScreen({
               <Plus className="h-3 w-3" />
             </button>
           </div>
+          {option && <OptionNoteBadge option={option} modifier={mod} className="absolute -right-1 -top-1" />}
         </div>
       );
     }
 
     return (
+      <div key={modifierOptionId} className="relative">
       <button
-        key={modifierOptionId}
         type="button"
         disabled={blocked}
         onClick={() => toggleOption(mod, modifierOptionId)}
@@ -328,13 +330,15 @@ export function KioskCustomizeScreen({
         {name}
         {priceLabel && <span className="tabular-nums">{priceLabel}</span>}
       </button>
+      {option && <OptionNoteBadge option={option} modifier={mod} className="absolute -right-1 -top-1" />}
+      </div>
     );
   };
 
   /** Pizza topping row: name + price, then Left / Whole / Right side buttons. */
   const renderPizzaRow = (
     mod: Modifier,
-    o: { modifierOptionId: number; option?: { posDisplayName?: string; optionName?: string }; maxLimit: number },
+    o: { modifierOptionId: number; option?: ModifierOption; maxLimit: number },
   ) => {
     const { modifierOptionId, option, maxLimit } = o;
     const surcharge = typeof maxLimit === 'number' && maxLimit > 0 ? maxLimit : 0;
@@ -345,7 +349,7 @@ export function KioskCustomizeScreen({
       <div
         key={modifierOptionId}
         className={cn(
-          'flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-sm font-medium',
+          'relative flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-sm font-medium',
           current ? 'border-[#ED7C69] bg-[#ED7C69]/8 text-[#ED7C69]' : 'border-black/15 bg-white text-[#242528]',
           atMax && 'opacity-40',
         )}
@@ -370,6 +374,7 @@ export function KioskCustomizeScreen({
             </button>
           ))}
         </div>
+        {option && <OptionNoteBadge option={option} modifier={mod} className="absolute -right-1 -top-1" />}
       </div>
     );
   };
@@ -385,7 +390,10 @@ export function KioskCustomizeScreen({
     return (
       <section key={mod.id} className={cn('py-4', blocked && 'opacity-60')}>
         <div className="mb-1 flex items-center justify-between gap-2">
-          <h3 className="text-base font-bold text-[#242528]">{mod.posDisplayName || mod.modifierName}</h3>
+          <h3 className="flex items-center gap-2 text-base font-bold text-[#242528]">
+            {mod.posDisplayName || mod.modifierName}
+            <ModifierNoteBadge modifier={mod} />
+          </h3>
           <span className={cn('rounded-full px-3 py-1 text-xs font-semibold', badge.className)}>{badge.label}</span>
         </div>
         {!locked && <p className="mb-3 text-sm font-medium text-[#ED7C69]">{selectionHint(mod)}</p>}

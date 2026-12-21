@@ -6,7 +6,7 @@ import type { Item } from '@/types/menu';
 import { ModifierPanel, itemHasPopupModifiers } from './ModifierPanel';
 import { POS_OUT_OF_STOCK, POS_SELECTED, TSR_GRID, TSR_TILE, posColor } from './posTileStyles';
 import { isAvailableOnChannelAt } from '@/lib/visibility';
-import { ItemNoteBadge } from '@/contexts/ShareFeedbackContext';
+import { CategoryNoteBadge, ItemNoteBadge } from '@/contexts/ShareFeedbackContext';
 
 interface TSRMenuPanelProps {
   onAddToTicket: (item: Item, selectedOptions: Record<number, number[]>, qty: number) => void;
@@ -186,6 +186,7 @@ export function TSRMenuPanel({ onAddToTicket, onTicketBlockChange, searchQuery =
           image={imageMode ? c.image : undefined}
           selected={path[0] === c.id}
           onClick={() => setPath([c.id])}
+          badge={<CategoryNoteBadge category={c} className="absolute right-1 top-1" />}
         />
       )),
     },
@@ -203,6 +204,7 @@ export function TSRMenuPanel({ onAddToTicket, onTicketBlockChange, searchQuery =
           image={imageMode ? c.image : undefined}
           selected={path[depth + 1] === c.id}
           onClick={() => setPath([...path.slice(0, depth + 1), c.id])}
+          badge={<CategoryNoteBadge category={c} className="absolute right-1 top-1" />}
         />
       )),
     });
@@ -302,12 +304,14 @@ function NodeTile({
   image,
   selected,
   onClick,
+  badge,
 }: {
   name: string;
   color: string;
   image?: string;
   selected: boolean;
   onClick: () => void;
+  badge?: JSX.Element;
 }) {
   return (
     <button
@@ -321,6 +325,7 @@ function NodeTile({
     >
       {image && <Thumb image={image} name={name} />}
       <span className="line-clamp-3 text-[13px] leading-[1.2]">{name}</span>
+      {badge}
     </button>
   );
 }
