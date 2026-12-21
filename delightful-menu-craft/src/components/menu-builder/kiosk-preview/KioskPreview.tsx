@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/select';
 import type { Item } from '@/types/menu';
 import { effectiveUnitPrice } from '@/lib/posPricing';
+import type { PizzaSelections } from '@/lib/pizza';
 import { KioskMenuScreen } from './KioskMenuScreen';
 import { KioskCustomizeScreen } from './KioskCustomizeScreen';
 import { KioskCartScreen } from './KioskCartScreen';
@@ -22,6 +23,8 @@ export interface CartLine {
   qty: number;
   /** modifierId -> selected optionIds (duplicates encode multi-quantity). */
   selectedOptions: Record<number, number[]>;
+  /** Pizza groups only: modifierId -> optionId -> side the topping is on. */
+  pizzaSides?: PizzaSelections;
 }
 
 // Design flow: single scrolling menu list → item detail → cart → checkout →
@@ -44,10 +47,15 @@ export function KioskPreview() {
   /** Bumps so a fresh customize remounts with default selections. */
   const [newInstance, setNewInstance] = useState(0);
 
-  const addToCart = (item: Item, selectedOptions: Record<number, number[]> = {}, qty = 1) => {
+  const addToCart = (
+    item: Item,
+    selectedOptions: Record<number, number[]> = {},
+    qty = 1,
+    pizzaSides?: PizzaSelections,
+  ) => {
     setCartLines((prev) => [
       ...prev,
-      { lineId: `${item.id}-${Date.now()}-${Math.random()}`, item, qty, selectedOptions },
+      { lineId: `${item.id}-${Date.now()}-${Math.random()}`, item, qty, selectedOptions, pizzaSides },
     ]);
   };
   const removeFromCart = (lineId: string) => setCartLines((prev) => prev.filter((l) => l.lineId !== lineId));
@@ -135,14 +143,17 @@ export function KioskPreview() {
             item={customizeItem}
             initialSelectedOptions={editingLine?.selectedOptions}
             initialQty={editingLine?.qty}
-            onAddToCart={(item, opts, qty) => {
+            initialPizzaSides={editingLine?.pizzaSides}
+            onAddToCart={(item, opts, qty, pizzaSides) => {
               if (editingLineId) {
                 setCartLines((prev) =>
-                  prev.map((l) => (l.lineId === editingLineId ? { ...l, selectedOptions: opts, qty } : l)),
+                  prev.map((l) =>
+                    l.lineId === editingLineId ? { ...l, selectedOptions: opts, qty, pizzaSides } : l,
+                  ),
                 );
                 setScreen('cart');
               } else {
-                addToCart(item, opts, qty);
+                addToCart(item, opts, qty, pizzaSides);
                 setScreen('menu');
               }
               setEditingLineId(null);

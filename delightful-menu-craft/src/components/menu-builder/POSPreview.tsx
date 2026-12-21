@@ -5,13 +5,13 @@ import {
   Upload,
   Search,
   Filter,
-  UtensilsCrossed,
-  ShoppingBag,
   MoreVertical,
   Trash2,
   AlertCircle,
   Image as ImageIcon,
   List,
+  ArrowLeft,
+  Pencil,
 } from 'lucide-react';
 import {
   Select,
@@ -26,6 +26,7 @@ import { TSRMenuPanel } from './pos-preview/TSRMenuPanel';
 import { ModifierPanel, itemHasPopupModifiers } from './pos-preview/ModifierPanel';
 import { effectiveItemTaxRate } from '@/lib/tax';
 import { effectiveUnitPrice } from '@/lib/posPricing';
+import { posColor } from './pos-preview/posTileStyles';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -47,14 +48,28 @@ type PosMode = 'qsr' | 'tsr';
 // ---------------------------------------------------------------------------
 
 export function POSPreview() {
-  const { menus, selectedMenuId, setSelectedMenu, isDataLoaded, itemModifiers, modifiers, modifierModifierOptions, taxRate, customTaxes } =
-    useMenuStore();
+  const {
+    menus,
+    selectedMenuId,
+    setSelectedMenu,
+    isDataLoaded,
+    itemModifiers,
+    modifiers,
+    modifierModifierOptions,
+    taxRate,
+    customTaxes,
+    categories,
+    categoryItems,
+  } = useMenuStore();
 
   // POS mode toggle
   const [posMode, setPosMode] = useState<PosMode>('tsr');
 
   // TSR image / text view toggle
   const [tsrImageMode, setTsrImageMode] = useState(true);
+  /** TSR "Main Menu" returns the hierarchy to its top level (remounts the panel). */
+  const [tsrResetKey, setTsrResetKey] = useState(0);
+  const [orderType, setOrderType] = useState<'Dine-in' | 'Takeout'>('Dine-in');
 
   // Search
   const [searchOpen, setSearchOpen] = useState(false);
@@ -153,6 +168,27 @@ export function POSPreview() {
     return ticketLines.find((l) => l.lineId === editingLineId)?.qty;
   }, [editingLineId, ticketLines]);
 
+  /** Selections limited to size modifiers: a size option replaces the item price. */
+  const sizeOnly = (selected: Record<number, number[]>) =>
+    Object.fromEntries(
+      Object.entries(selected).filter(([id]) => modifiers.find((m) => m.id === Number(id))?.isSizeModifier),
+    );
+
+  /** The colour of the item's top-level category in this menu — QSR tiles and modifiers inherit it. */
+  const categoryColorOf = (item: Item): string => {
+    for (const ci of categoryItems.filter((c) => c.itemId === item.id)) {
+      let cat = categories.find((c) => c.id === ci.categoryId);
+      while (cat?.parentCategoryId) {
+        const parent = categories.find((c) => c.id === cat?.parentCategoryId);
+        if (!parent) break;
+        cat = parent;
+      }
+      const inMenu = cat?.menuIds?.split(',').map((id) => parseInt(id.trim(), 10)).includes(selectedMenuId ?? -1);
+      if (cat && inMenu) return posColor(cat.color);
+    }
+    return posColor(undefined);
+  };
+
   // Financials
   const subtotal = useMemo(
     () =>
@@ -179,10 +215,10 @@ export function POSPreview() {
 
   if (!isDataLoaded) {
     return (
-      <div className="flex items-center justify-center h-full rounded-lg bg-[hsl(var(--pos-shell))] border border-[hsl(var(--pos-shell-border))]">
-        <div className="text-center text-zinc-400">
-          <Upload className="w-12 h-12 mx-auto mb-4 opacity-60" />
-          <h3 className="text-lg font-medium text-zinc-200 mb-2">No Data Loaded</h3>
+      <div className="pos-preview-dark flex h-full items-center justify-center rounded-lg bg-[hsl(var(--pos-shell))]">
+        <div className="text-center text-[hsl(var(--pos-text-muted))]">
+          <Upload className="mx-auto mb-4 h-12 w-12 opacity-60" />
+          <h3 className="mb-2 text-lg font-medium text-[hsl(var(--pos-text))]">No data loaded</h3>
           <p className="text-sm">Import an Excel file or use the DoorDash extension to preview</p>
         </div>
       </div>
@@ -191,323 +227,330 @@ export function POSPreview() {
 
   if (!selectedMenuId) {
     return (
-      <div className="flex items-center justify-center h-full rounded-lg bg-[hsl(var(--pos-shell))] border border-[hsl(var(--pos-shell-border))] text-zinc-400">
+      <div className="pos-preview-dark flex h-full items-center justify-center rounded-lg bg-[hsl(var(--pos-shell))] text-[hsl(var(--pos-text-muted))]">
         <p>Select a menu to preview</p>
       </div>
     );
   }
 
   // ---------------------------------------------------------------------------
-  // Render
+  // Render — mirrors the Android POS register (android-pos `register_fragment.xml`,
+  // `fragment_ticket.xml`, `fragment_qsr_menu.xml`, `fragment_menu_tsr.xml`).
   // ---------------------------------------------------------------------------
 
+  const isTsr = posMode === 'tsr';
+  const outlineBtn =
+    'flex h-[41px] flex-1 items-center justify-center rounded-[5px] border border-[hsl(var(--pos-tertiary))] text-[12px] font-medium text-white';
+  const greyBtn =
+    'flex h-[41px] flex-1 items-center justify-center rounded-[5px] bg-[hsl(var(--pos-divider))] text-[12px] font-medium text-[hsl(var(--pos-panel))]';
+  const primaryBtn =
+    'flex h-[41px] flex-1 items-center justify-center rounded-[5px] bg-[hsl(var(--pos-primary))] text-[12px] font-medium text-white';
+
   return (
-    <div
-      className={cn(
-        'pos-preview-dark flex flex-col h-full min-h-0 rounded-lg overflow-hidden',
-        'border border-[hsl(var(--pos-shell-border))] bg-[hsl(var(--pos-shell))] text-[hsl(var(--pos-text))]',
-      )}
-    >
-      {/* ── Body ── */}
-      <div className="flex flex-1 min-h-0">
-        {/* ── Left: ticket ── */}
-        <aside className="relative w-[min(100%,320px)] sm:w-[26%] flex flex-col min-w-0 border-r border-[hsl(var(--pos-shell-border))] bg-[hsl(var(--pos-ticket-bg))]">
-          {/* Ticket header */}
-          <div className="p-3 border-b border-[hsl(var(--pos-shell-border))] flex items-start justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold text-zinc-100">Ticket 1</h2>
-              <p className="text-xs text-zinc-500 mt-0.5">Table 1 | John Doe</p>
+    <div className="pos-preview-dark flex h-full min-h-0 flex-col overflow-hidden rounded-lg bg-[hsl(var(--pos-ticket-bg))] text-[hsl(var(--pos-text))]">
+      <div className="flex min-h-0 flex-1">
+        {/* ── Left: ticket, 40.6% wide ── */}
+        <aside className="relative flex w-[40.6%] min-w-[280px] flex-col bg-[hsl(var(--pos-ticket-bg))]">
+          {/* Header: Ticket 1 · Table 1 | John Doe · Unpaid · edit · more */}
+          <div className="flex h-[50px] shrink-0 items-center gap-2 px-[10px]">
+            {isTsr && <ArrowLeft className="h-4 w-4 shrink-0 text-white" aria-hidden />}
+            <div className="min-w-0 flex-1">
+              <p className="text-[13px] font-semibold leading-tight text-white">Ticket 1</p>
+              <p className="truncate text-[12px] leading-tight text-[hsl(var(--pos-text-muted))]">Table 1 | John Doe</p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded bg-red-600 text-white">
-                Unpaid
-              </span>
-              <button type="button" className="p-1 text-zinc-500 hover:text-zinc-300">
-                <UtensilsCrossed className="w-4 h-4" />
-              </button>
-              <button type="button" className="p-1 text-zinc-500 hover:text-zinc-300">
-                <ShoppingBag className="w-4 h-4" />
-              </button>
-              <button type="button" className="p-1 text-zinc-500 hover:text-zinc-300">
-                <MoreVertical className="w-4 h-4" />
-              </button>
+            <span className="shrink-0 rounded-[4px] bg-[hsl(var(--pos-unpaid))] px-2 py-0.5 text-[11px] font-medium text-white">
+              Unpaid
+            </span>
+            <Pencil className="h-4 w-4 shrink-0 text-white" aria-hidden />
+            <MoreVertical className="h-4 w-4 shrink-0 text-white" aria-hidden />
+          </div>
+
+          {/* Name field + Dine-in / Takeout */}
+          <div className="flex h-[35px] shrink-0 items-center gap-2 px-[10px]">
+            <div className="flex h-[28px] min-w-0 flex-1 items-center rounded-[5px] border border-[hsl(var(--pos-divider))] px-2 text-[11px] text-[hsl(var(--pos-text-muted))]">
+              Name
+            </div>
+            <div className="flex h-[28px] shrink-0 overflow-hidden rounded-[8px] border border-[hsl(var(--pos-divider))]">
+              {(['Dine-in', 'Takeout'] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setOrderType(t)}
+                  className={cn(
+                    'px-3 text-[11px] font-medium',
+                    orderType === t ? 'rounded-[8px] bg-[hsl(var(--pos-primary))] text-white' : 'text-[hsl(var(--pos-text-muted))]',
+                  )}
+                >
+                  {t}
+                </button>
+              ))}
             </div>
           </div>
 
-          {/* Ticket lines */}
-          <div className="flex-1 overflow-y-auto px-3 py-2">
-            <div className="grid grid-cols-[1fr_auto_auto_auto] gap-x-2 gap-y-1 text-[11px] text-zinc-500 border-b border-zinc-800 pb-1 mb-2 font-medium uppercase tracking-wide">
-              <span>Item Name</span>
-              <span className="text-right">Qty</span>
-              <span className="text-right">Price</span>
-              <span className="text-right">Total</span>
+          {isTsr && (
+            <div className="mt-1 flex h-[43px] shrink-0 items-center gap-2 bg-[hsl(var(--pos-surface))] px-[10px]">
+              <span className="rounded-full bg-[hsl(var(--pos-primary))] px-3 py-1 text-[11px] font-medium text-white">Guest 1</span>
             </div>
+          )}
 
-            {ticketLines.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-10 gap-2 text-zinc-600">
-                <UtensilsCrossed className="w-8 h-8 opacity-40" />
-                <p className="text-xs text-center">
-                  {posMode === 'tsr'
-                    ? 'Select an item from the menu to add it here'
-                    : 'Tap an item tile to add it'}
-                </p>
+          {/* Column headers */}
+          <div className="mt-1 grid shrink-0 grid-cols-[1fr_32px_58px_58px] gap-x-1 border-b border-[hsl(var(--pos-divider))] px-[10px] pb-1 text-[12px] text-[hsl(var(--pos-text-muted))]">
+            <span>Item Name</span>
+            <span className="text-center">Qty</span>
+            <span className="text-right">Price</span>
+            <span className="text-right">Total</span>
+          </div>
+
+          {/* Ticket rows */}
+          <div className="min-h-0 flex-1 overflow-y-auto px-[6px] py-[4px]">
+            {isTsr && ticketLines.length > 0 && (
+              <div className="mb-1 flex h-[25px] items-center rounded-[3px] bg-[hsl(var(--pos-surface))] px-2 text-[11px] text-white">
+                Guest 1
               </div>
+            )}
+            {ticketLines.length === 0 ? (
+              <p className="py-10 text-center text-[11px] text-[hsl(var(--pos-text-muted))]">
+                {isTsr ? 'Select an item from the menu to add it here' : 'Tap an item tile to add it'}
+              </p>
             ) : (
               ticketLines.map((line) => {
-                const hasModifiers = itemModifiers.some((im) => im.itemId === line.item.id);
+                const canEdit = posMode === 'qsr' && itemModifiers.some((im) => im.itemId === line.item.id);
                 const unitPrice = effectiveUnitPrice(line.item.itemPrice, line.selectedOptions, modifiers, modifierModifierOptions);
-                const lineTotal = unitPrice * line.qty;
-                /** Per-unit delta from base price (mod surcharges; size pricing can shift it too). */
-                const modPerUnit = unitPrice - line.item.itemPrice;
+                const basePrice = effectiveUnitPrice(line.item.itemPrice, sizeOnly(line.selectedOptions), modifiers, modifierModifierOptions);
                 return (
-                <div
-                  key={line.lineId}
-                  onClick={() => {
-                    if (posMode === 'qsr' && hasModifiers) {
-                      setQsrModifierItem(line.item);
-                      setEditingLineId(line.lineId);
-                    }
-                  }}
-                  className={cn(
-                    "grid grid-cols-[1fr_auto_auto_auto] gap-x-2 gap-y-0.5 py-2 border-b border-zinc-800/80 text-sm group",
-                    posMode === 'qsr' && hasModifiers && "cursor-pointer hover:bg-zinc-800/50 transition-colors"
-                  )}
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-start justify-between gap-1">
-                      <p className="font-medium text-zinc-100 truncate text-xs leading-snug">
-                        {line.item.posDisplayName || line.item.itemName}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); removeFromTicket(line.lineId); }}
-                        className="shrink-0 opacity-0 group-hover:opacity-100 text-zinc-600 hover:text-red-400 transition-opacity"
-                        aria-label="Remove"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
-                    {Object.entries(line.selectedOptions).length > 0 && (
-                      <TicketLineOptions line={line} />
+                  <div
+                    key={line.lineId}
+                    onClick={() => {
+                      if (canEdit) {
+                        setQsrModifierItem(line.item);
+                        setEditingLineId(line.lineId);
+                      }
+                    }}
+                    className={cn(
+                      'group mb-[4px] rounded-[3px] border border-[hsl(var(--pos-panel))] bg-[hsl(var(--pos-ticket-bg))] px-[4px] py-[5px]',
+                      canEdit && 'cursor-pointer',
+                      editingLineId === line.lineId && 'shadow-[inset_0_0_0_2px_hsl(var(--pos-tertiary))]',
                     )}
-                  </div>
-                  <span className="text-zinc-400 tabular-nums text-right text-xs self-start pt-0.5">
-                    {line.qty}
-                  </span>
-                  <div className="flex flex-col items-end gap-0.5 tabular-nums text-right text-xs self-start">
-                    <span className="text-zinc-300">${line.item.itemPrice.toFixed(2)}</span>
-                    {modPerUnit > 0 ? (
-                      <span className="text-[10px] text-[hsl(var(--pos-accent-muted))] font-medium">
-                        +${modPerUnit.toFixed(2)}
+                  >
+                    <div className="grid grid-cols-[1fr_32px_58px_58px] gap-x-1 text-[12px] text-white">
+                      <span className="flex min-w-0 items-center gap-1">
+                        <span className="truncate">{line.item.posDisplayName || line.item.itemName}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeFromTicket(line.lineId);
+                          }}
+                          className="shrink-0 text-[hsl(var(--pos-text-muted))] opacity-0 transition-opacity group-hover:opacity-100"
+                          aria-label="Remove"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
                       </span>
-                    ) : null}
+                      <span className="text-center tabular-nums">{line.qty}</span>
+                      <span className="text-right tabular-nums">${basePrice.toFixed(2)}</span>
+                      <span className="text-right tabular-nums">${(unitPrice * line.qty).toFixed(2)}</span>
+                    </div>
+                    <TicketLineOptions line={line} />
                   </div>
-                  <span className="text-zinc-200 font-medium tabular-nums text-right text-xs self-start pt-0.5">
-                    ${lineTotal.toFixed(2)}
-                  </span>
-                </div>
-              );
+                );
               })
             )}
           </div>
 
-          {/* Ticket footer */}
-          <div className="p-3 border-t border-[hsl(var(--pos-shell-border))] space-y-2 bg-[hsl(var(--pos-shell))]">
-            <div className="flex justify-between text-xs text-zinc-500">
-              <span>Service charges (0%)</span>
-              <span className="tabular-nums">$0.00</span>
-            </div>
-            <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
-              <div className="space-y-1 text-zinc-500">
-                <div className="flex justify-between">
-                  <span>Credits</span>
-                  <span className="tabular-nums">$0.00</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Discounts</span>
-                  <span className="tabular-nums">$0.00</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Tips</span>
-                  <span className="tabular-nums">$0.00</span>
-                </div>
+          {/* Totals block (#242528) + action buttons */}
+          <div className="shrink-0 space-y-[8px] bg-[hsl(var(--pos-panel))] px-[10px] py-[8px]">
+            <div className="grid grid-cols-2 gap-x-4 text-[11px]">
+              <div className="space-y-[3px] text-[hsl(var(--pos-text-muted))]">
+                <Row label="Loyalty points" value="0" />
+                <Row label="Discount" value="$0.00" />
+                <Row label="Tips" value="$0.00" />
+                <Row label="Convenience Fee" value="$0.00" />
               </div>
-              <div className="space-y-1 text-zinc-300">
-                <div className="flex justify-between">
-                  <span>Subtotal</span>
-                  <span className="tabular-nums">${subtotal.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Tax</span>
-                  <span className="tabular-nums">${tax.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between font-semibold text-zinc-100">
+              <div className="space-y-[3px] text-white">
+                <Row label="Subtotal" value={`$${subtotal.toFixed(2)}`} />
+                <Row label="Sales Tax" value={`$${tax.toFixed(2)}`} />
+                <Row label="Balance Due" value={`$${total.toFixed(2)}`} />
+                <div className="flex items-baseline justify-between">
                   <span>Total</span>
-                  <span className="tabular-nums">${total.toFixed(2)}</span>
+                  <span className="text-[14px] font-semibold tabular-nums">${total.toFixed(2)}</span>
                 </div>
               </div>
             </div>
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={clearTicket}
-                className="flex-1 py-2.5 rounded-lg border border-zinc-600 text-sm text-zinc-300 hover:bg-white/5"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="flex-1 py-2.5 rounded-lg border border-zinc-600 text-sm text-zinc-300 hover:bg-white/5"
-              >
-                Print
-              </button>
-              <button
-                type="button"
-                className="flex-1 py-2.5 rounded-lg text-sm font-semibold text-white bg-[hsl(var(--pos-pay))] hover:bg-[hsl(var(--pos-pay-hover))]"
-              >
-                Pay
-              </button>
-            </div>
+
+            {isTsr ? (
+              <div className="space-y-[6px]">
+                <div className="flex gap-[6px]">
+                  <div className="flex flex-1 gap-[6px]">
+                    <button type="button" className={outlineBtn}>Guests</button>
+                    <button type="button" className={outlineBtn}>Split Ticket</button>
+                  </div>
+                  <div className="flex flex-1 gap-[6px]">
+                    <button type="button" className={greyBtn}>Hold</button>
+                    <button type="button" className={greyBtn}>Stay</button>
+                    <button type="button" className={greyBtn}>Send</button>
+                  </div>
+                </div>
+                <div className="flex gap-[6px]">
+                  <div className="flex flex-1 gap-[6px]">
+                    <button type="button" onClick={clearTicket} className={outlineBtn}>Cancel</button>
+                    <button type="button" className={outlineBtn}>Print</button>
+                  </div>
+                  <button type="button" className={primaryBtn}>Pay</button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex gap-[6px]">
+                <div className="flex flex-1 flex-col gap-[6px]">
+                  <button type="button" className={greyBtn}>Save &amp; send</button>
+                  <div className="flex gap-[6px]">
+                    <button type="button" onClick={clearTicket} className={outlineBtn}>Cancel</button>
+                    <button type="button" className={outlineBtn}>Print</button>
+                  </div>
+                </div>
+                <div className="flex flex-1 flex-col gap-[6px]">
+                  <button
+                    type="button"
+                    className="flex h-[41px] items-center justify-center rounded-[5px] bg-[hsl(var(--pos-oos-bg))] text-[12px] font-medium text-white"
+                  >
+                    Card
+                  </button>
+                  <div className="flex gap-[6px]">
+                    <button type="button" className={primaryBtn}>Cash</button>
+                    <button type="button" className={outlineBtn}>$ Options</button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {ticketModifierBlocked && (
             <div
-              className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-zinc-950/75 px-4 text-center backdrop-blur-sm"
+              className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/75 px-4 text-center"
               aria-live="polite"
               role="status"
             >
-              <AlertCircle className="w-10 h-10 text-amber-500/90 shrink-0" aria-hidden />
-              <p className="text-sm font-semibold text-zinc-100 max-w-[240px] leading-snug">
-                Finish modifier selections
-              </p>
-              <p className="text-xs text-zinc-400 max-w-[220px] leading-relaxed">
+              <AlertCircle className="h-10 w-10 shrink-0 text-[hsl(var(--pos-tertiary))]" aria-hidden />
+              <p className="max-w-[240px] text-sm font-semibold leading-snug text-white">Finish modifier selections</p>
+              <p className="max-w-[220px] text-xs leading-relaxed text-[hsl(var(--pos-text-muted))]">
                 Complete the choices on the menu panel (same rules as Done), or press Cancel to go back.
               </p>
             </div>
           )}
         </aside>
 
-        {/* ── Right: menu panel ── */}
-        <section className="flex-1 flex flex-col min-w-0 bg-[hsl(var(--pos-shell))]">
-          {/* Menu bar */}
-          <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[hsl(var(--pos-shell-border))] shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <Select
-                value={selectedMenuId?.toString() ?? ''}
-                onValueChange={(v) => setSelectedMenu(v ? parseInt(v, 10) : null)}
-              >
-                <SelectTrigger className="w-[min(180px,40vw)] h-9 bg-[hsl(var(--pos-menu-tile))] border-[hsl(var(--pos-shell-border))] text-zinc-100 text-sm">
-                  <SelectValue placeholder="Menu" />
-                </SelectTrigger>
-                <SelectContent className="bg-zinc-900 border-zinc-700">
-                  {menus.map((m) => (
-                    <SelectItem key={m.id} value={m.id.toString()} className="text-zinc-100">
-                      {m.menuName}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+        {/* ── Right: menu pane ── */}
+        <section className="flex min-w-0 flex-1 flex-col bg-[hsl(var(--pos-shell))]">
+          {/* Top bar (#1C1C1E) */}
+          <div
+            className={cn(
+              'flex shrink-0 items-center justify-between gap-2 bg-[hsl(var(--pos-topbar))] px-[8px]',
+              isTsr ? 'h-[60px]' : 'h-[44px]',
+            )}
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              {isTsr ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTsrResetKey((k) => k + 1);
+                    setTicketModifierBlocked(false);
+                  }}
+                  className="flex h-[36px] w-[18%] min-w-[84px] shrink-0 items-center justify-center rounded-[10px] bg-[hsl(var(--pos-primary))] text-[12px] font-medium text-white"
+                >
+                  Main Menu
+                </button>
+              ) : (
+                <Select
+                  value={selectedMenuId?.toString() ?? ''}
+                  onValueChange={(v) => setSelectedMenu(v ? parseInt(v, 10) : null)}
+                >
+                  <SelectTrigger className="h-[32px] w-[24%] min-w-[120px] rounded-[6px] border-[1.5px] border-[hsl(var(--pos-divider))] bg-[hsl(var(--pos-panel))] text-[12px] text-[hsl(var(--pos-text))]">
+                    <SelectValue placeholder="Menu" />
+                  </SelectTrigger>
+                  <SelectContent className="border-[hsl(var(--pos-divider))] bg-[#242528] text-[#FCFCFD]">
+                    {menus.map((m) => (
+                      <SelectItem key={m.id} value={m.id.toString()} className="text-[12px]">
+                        {m.posDisplayName || m.menuName}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
 
-              {/* QSR / TSR toggle */}
-              <div className="flex rounded-lg border border-[hsl(var(--pos-shell-border))] overflow-hidden shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handleSetPosMode('qsr')}
-                  className={cn(
-                    'px-3 py-1.5 text-xs font-semibold transition-colors',
-                    posMode === 'qsr'
-                      ? 'bg-[hsl(var(--pos-primary))] text-white'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5',
-                  )}
-                >
-                  QSR
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSetPosMode('tsr')}
-                  className={cn(
-                    'px-3 py-1.5 text-xs font-semibold transition-colors border-l border-[hsl(var(--pos-shell-border))]',
-                    posMode === 'tsr'
-                      ? 'bg-[hsl(var(--pos-primary))] text-white'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5',
-                  )}
-                >
-                  TSR
-                </button>
+              {/* Preview-only: switch between the QSR and TSR register */}
+              <div className="flex shrink-0 overflow-hidden rounded-[5px] border border-[hsl(var(--pos-divider))]">
+                {(['qsr', 'tsr'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => handleSetPosMode(mode)}
+                    className={cn(
+                      'px-3 py-1 text-[11px] font-medium uppercase',
+                      posMode === mode ? 'bg-[hsl(var(--pos-primary))] text-white' : 'text-[hsl(var(--pos-text-muted))]',
+                    )}
+                  >
+                    {mode}
+                  </button>
+                ))}
               </div>
-            </div>
 
-            <div className="flex items-center gap-1">
-              {posMode === 'tsr' && (
-                <div className="flex rounded-lg border border-[hsl(var(--pos-shell-border))] overflow-hidden shrink-0 mr-1">
+              {isTsr && (
+                <div className="flex shrink-0 overflow-hidden rounded-[5px] border border-[hsl(var(--pos-divider))]">
                   <button
                     type="button"
                     onClick={() => setTsrImageMode(true)}
-                    className={cn(
-                      'p-1.5 transition-colors',
-                      tsrImageMode
-                        ? 'bg-[hsl(var(--pos-primary))] text-white'
-                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5',
-                    )}
+                    className={cn('p-1.5', tsrImageMode ? 'bg-[hsl(var(--pos-primary))] text-white' : 'text-[hsl(var(--pos-text-muted))]')}
                     aria-label="Image view"
                     aria-pressed={tsrImageMode}
                   >
-                    <ImageIcon className="w-4 h-4" />
+                    <ImageIcon className="h-4 w-4" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setTsrImageMode(false)}
-                    className={cn(
-                      'p-1.5 transition-colors border-l border-[hsl(var(--pos-shell-border))]',
-                      !tsrImageMode
-                        ? 'bg-[hsl(var(--pos-primary))] text-white'
-                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5',
-                    )}
+                    className={cn('p-1.5', !tsrImageMode ? 'bg-[hsl(var(--pos-primary))] text-white' : 'text-[hsl(var(--pos-text-muted))]')}
                     aria-label="List view"
                     aria-pressed={!tsrImageMode}
                   >
-                    <List className="w-4 h-4" />
+                    <List className="h-4 w-4" />
                   </button>
                 </div>
               )}
-              {searchOpen && (
-                <input
-                  autoFocus
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Escape' && handleSearchToggle()}
-                  placeholder="Search items…"
-                  className="w-36 h-7 px-2 text-xs rounded bg-zinc-800 border border-zinc-600 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-zinc-400"
-                />
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              {isTsr || searchOpen ? (
+                <div className="flex h-[32px] w-[min(300px,30vw)] items-center gap-1.5 rounded-[5px] bg-[hsl(var(--pos-surface))] px-2">
+                  <Search className="h-4 w-4 shrink-0 text-[hsl(var(--pos-text-muted))]" />
+                  <input
+                    autoFocus={!isTsr}
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Escape' && (isTsr ? setSearchQuery('') : handleSearchToggle())}
+                    placeholder="Search"
+                    className="min-w-0 flex-1 bg-transparent text-[12px] text-white placeholder:text-[hsl(var(--pos-text-muted))] focus:outline-none"
+                  />
+                </div>
+              ) : null}
+              <button type="button" className="p-2 text-white" aria-label="Filter">
+                <Filter className="h-4 w-4" />
+              </button>
+              {!isTsr && (
+                <button type="button" onClick={handleSearchToggle} className="p-2 text-white" aria-label="Search">
+                  <Search className="h-4 w-4" />
+                </button>
               )}
-              <button
-                type="button"
-                onClick={handleSearchToggle}
-                className={cn(
-                  'p-2 rounded-lg hover:bg-white/5 transition-colors',
-                  searchOpen ? 'text-zinc-200' : 'text-zinc-500 hover:text-zinc-300',
-                )}
-                aria-label="Search"
-              >
-                <Search className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                className="p-2 rounded-lg text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
-                aria-label="Filter"
-              >
-                <Filter className="w-4 h-4" />
-              </button>
             </div>
           </div>
 
           {/* Menu content */}
           <div
             className={cn(
-              'flex-1 min-h-0',
+              'min-h-0 flex-1',
               posMode === 'qsr' && qsrModifierItem && 'flex flex-col overflow-hidden',
-              posMode === 'qsr' && !qsrModifierItem && 'overflow-x-auto overflow-y-hidden p-3',
+              posMode === 'qsr' && !qsrModifierItem && 'overflow-x-auto overflow-y-hidden p-[6px]',
             )}
           >
             {posMode === 'qsr' ? (
@@ -515,30 +558,26 @@ export function POSPreview() {
                 <ModifierPanel
                   key={editingLineId ?? `new-${qsrModifierNewInstance}`}
                   item={qsrModifierItem}
-                  categoryColor="#f97316"
+                  categoryColor={categoryColorOf(qsrModifierItem)}
+                  isEditing={editingLineId !== null}
                   initialSelectedOptions={qsrModifierInitialSelections}
                   initialQty={qsrModifierInitialQty}
                   onTicketBlockChange={handleModifierTicketBlock}
                   onDone={(item, opts, qty) => {
                     if (editingLineId) {
-                      // Update existing line
                       setTicketLines((prev) =>
-                        prev.map((line) =>
-                          line.lineId === editingLineId
-                            ? { ...line, selectedOptions: opts, qty }
-                            : line
-                        )
+                        prev.map((line) => (line.lineId === editingLineId ? { ...line, selectedOptions: opts, qty } : line)),
                       );
                       setEditingLineId(null);
                     } else {
-                      // Add new line
                       addToTicket(item, opts, qty);
                     }
                     setQsrModifierItem(null);
                   }}
                   onCancel={() => {
                     if (editingLineId) {
-                      // User is editing existing item - just close panel
+                      // POS labels this "Remove" on a reopened line.
+                      removeFromTicket(editingLineId);
                       setEditingLineId(null);
                     }
                     setQsrModifierItem(null);
@@ -549,6 +588,7 @@ export function POSPreview() {
               )
             ) : (
               <TSRMenuPanel
+                key={tsrResetKey}
                 onAddToTicket={addToTicket}
                 onTicketBlockChange={handleModifierTicketBlock}
                 searchQuery={searchQuery}
@@ -562,36 +602,55 @@ export function POSPreview() {
   );
 }
 
+function Row({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex justify-between gap-2">
+      <span className="truncate">{label}</span>
+      <span className="tabular-nums">{value}</span>
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------------------
-// Sub-component: display selected modifier option names on a ticket line
+// Sub-component: modifier lines under a ticket row — one per option, "2x Name"
+// when repeated, price in its own column (android-pos `utils/Utils.kt:145+`).
 // ---------------------------------------------------------------------------
 
 function TicketLineOptions({ line }: { line: TicketLine }) {
-  const { modifiers, modifierOptions } = useMenuStore();
+  const { modifiers, modifierOptions, modifierModifierOptions } = useMenuStore();
 
-  const labels: string[] = [];
+  const rows: { key: string; label: string; price: number | null }[] = [];
   for (const [modifierIdStr, optionIds] of Object.entries(line.selectedOptions)) {
     const modifierId = parseInt(modifierIdStr, 10);
-    const modifier = modifiers.find((m) => m.id === modifierId);
-    for (const optionId of optionIds) {
+    const isSize = modifiers.find((m) => m.id === modifierId)?.isSizeModifier ?? false;
+    const counts = new Map<number, number>();
+    for (const id of optionIds) counts.set(id, (counts.get(id) ?? 0) + 1);
+    for (const [optionId, count] of counts) {
       const option = modifierOptions.find((o) => o.id === optionId);
-      if (option) {
-        const label = modifier
-          ? `${modifier.posDisplayName || modifier.modifierName}: ${option.posDisplayName || option.optionName}`
-          : option.posDisplayName || option.optionName;
-        labels.push(label);
-      }
+      if (!option) continue;
+      const name = option.posDisplayName || option.optionName;
+      const unit =
+        modifierModifierOptions.find((m) => m.modifierId === modifierId && m.modifierOptionId === optionId)?.maxLimit ?? 0;
+      rows.push({
+        key: `${modifierId}-${optionId}`,
+        label: count > 1 ? `${count}x ${name}` : name,
+        // A size option sets the item price (shown on the item row), so it has no price of its own here.
+        price: isSize || unit <= 0 ? null : unit * count,
+      });
     }
   }
 
-  if (labels.length === 0) return null;
+  if (rows.length === 0) return null;
 
   return (
-    <div className="mt-0.5 space-y-px">
-      {labels.map((label, i) => (
-        <p key={i} className="text-[10px] text-zinc-500 truncate">
-          {label}
-        </p>
+    <div className="mt-[2px]">
+      {rows.map((r) => (
+        <div key={r.key} className="grid grid-cols-[1fr_32px_58px_58px] gap-x-1 text-[11px] text-[hsl(var(--pos-text-muted))]">
+          <span className="truncate pl-3">{r.label}</span>
+          <span />
+          <span className="text-right tabular-nums">{r.price !== null ? `$${r.price.toFixed(2)}` : ''}</span>
+          <span />
+        </div>
       ))}
     </div>
   );

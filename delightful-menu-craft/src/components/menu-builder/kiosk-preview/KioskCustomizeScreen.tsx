@@ -5,6 +5,17 @@ import { ChevronLeft, Minus, Plus, UtensilsCrossed } from 'lucide-react';
 import type { Item, Modifier } from '@/types/menu';
 import { effectiveUnitPrice } from '@/lib/posPricing';
 import {
+  PIZZA_SIDES,
+  PIZZA_SIDE_LABELS,
+  isPizzaGroup,
+  pizzaSelectedIds,
+  pizzaToppingLimit,
+  seedPizzaSides,
+  tapPizzaSide,
+  type PizzaSelections,
+  type PizzaSide,
+} from '@/lib/pizza';
+import {
   getEffectiveModType,
   buildInitialModifierState,
   getChildModifiersForInit,
@@ -15,8 +26,14 @@ interface KioskCustomizeScreenProps {
   item: Item;
   initialSelectedOptions?: Record<number, number[]>;
   initialQty?: number;
+  initialPizzaSides?: PizzaSelections;
   cartCount: number;
-  onAddToCart: (item: Item, selectedOptions: Record<number, number[]>, qty: number) => void;
+  onAddToCart: (
+    item: Item,
+    selectedOptions: Record<number, number[]>,
+    qty: number,
+    pizzaSides: PizzaSelections,
+  ) => void;
   onViewCart: () => void;
   onBack: () => void;
 }
@@ -50,6 +67,7 @@ export function KioskCustomizeScreen({
   item,
   initialSelectedOptions,
   initialQty,
+  initialPizzaSides,
   cartCount,
   onAddToCart,
   onViewCart,
@@ -78,6 +96,16 @@ export function KioskCustomizeScreen({
     ),
   );
   const [selectedOptions, setSelectedOptions] = useState(seededSelections);
+  /** Pizza groups: which side each selected topping is on (defaults start on the whole pizza). */
+  const [pizzaSides, setPizzaSides] = useState<PizzaSelections>(() => {
+    const seeded: PizzaSelections = {};
+    for (const mod of attachedModifiers) {
+      if (isPizzaGroup(mod, true)) {
+        seeded[mod.id] = seedPizzaSides(seededSelections[mod.id] ?? [], initialPizzaSides?.[mod.id]);
+      }
+    }
+    return seeded;
+  });
   const [qty, setQty] = useState(() => initialQty ?? 1);
 
   const sizeModifier = attachedModifiers.find((m) => m.isSizeModifier) ?? null;
@@ -156,6 +184,14 @@ export function KioskCustomizeScreen({
       if (!mod.noMaxSelection && mod.maxSelector > 0 && current.length >= mod.maxSelector) return prev;
       return { ...prev, [mod.id]: [...current, optionId] };
     });
+  };
+
+  /** Pizza topping: put it on / move it to / take it off a side; each topping counts once toward Max. */
+  const tapSide = (mod: Modifier, optionId: number, side: PizzaSide) => {
+    const next = tapPizzaSide(pizzaSides[mod.id] ?? {}, optionId, side, pizzaToppingLimit(mod));
+    setPizzaSides((prev) => ({ ...prev, [mod.id]: next }));
+    const order = getOptions(mod.id).map((o) => o.modifierOptionId);
+    setSelectedOptions((prev) => ({ ...prev, [mod.id]: pizzaSelectedIds(next, order) }));
   };
 
   const decrementOption = (mod: Modifier, optionId: number) => {
@@ -295,10 +331,53 @@ export function KioskCustomizeScreen({
     );
   };
 
+  /** Pizza topping row: name + price, then Left / Whole / Right side buttons. */
+  const renderPizzaRow = (
+    mod: Modifier,
+    o: { modifierOptionId: number; option?: { posDisplayName?: string; optionName?: string }; maxLimit: number },
+  ) => {
+    const { modifierOptionId, option, maxLimit } = o;
+    const surcharge = typeof maxLimit === 'number' && maxLimit > 0 ? maxLimit : 0;
+    const sides = pizzaSides[mod.id] ?? {};
+    const current = sides[modifierOptionId];
+    const atMax = current === undefined && Object.keys(sides).length >= pizzaToppingLimit(mod);
+    return (
+      <div
+        key={modifierOptionId}
+        className={cn(
+          'flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-sm font-medium',
+          current ? 'border-[#ED7C69] bg-[#ED7C69]/8 text-[#ED7C69]' : 'border-black/15 bg-white text-[#242528]',
+          atMax && 'opacity-40',
+        )}
+      >
+        <span>
+          {option?.posDisplayName || option?.optionName}
+          {surcharge > 0 && <span className="tabular-nums"> +${surcharge.toFixed(2)}</span>}
+        </span>
+        <div className="flex items-center gap-1.5">
+          {PIZZA_SIDES.map((side) => (
+            <button
+              key={side}
+              type="button"
+              disabled={atMax}
+              onClick={() => tapSide(mod, modifierOptionId, side)}
+              aria-label={PIZZA_SIDE_LABELS[side]}
+              aria-pressed={current === side}
+              title={PIZZA_SIDE_LABELS[side]}
+              className="disabled:cursor-not-allowed"
+            >
+              <PizzaSideIcon side={side} active={current === side} />
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
   /** Render a modifier group (recurses into nested child groups).
    *  `blocked` = a parent container's engaged-children Max is reached and this
    *  child is untouched, so it greys out until a slot frees. */
-  const renderModifier = (mod: Modifier, locked: boolean, blocked = false): JSX.Element => {
+  const renderModifier = (mod: Modifier, locked: boolean, blocked = false, isRoot = false): JSX.Element => {
     const children = getChildModifiers(mod);
     const badge = ruleBadge(mod);
     const options = getOptions(mod.id);
@@ -333,6 +412,8 @@ export function KioskCustomizeScreen({
           })()
         ) : options.length === 0 ? (
           <p className="text-sm text-[#9A9A9A]">No options defined</p>
+        ) : isPizzaGroup(mod, isRoot) ? (
+          <div className="space-y-2">{options.map((o) => renderPizzaRow(mod, o))}</div>
         ) : (
           <div className="flex flex-wrap gap-2">{options.map((o) => renderOptionChip(mod, o, blocked))}</div>
         )}
@@ -396,7 +477,7 @@ export function KioskCustomizeScreen({
         ) : (
           <div className="divide-y divide-black/5 pb-4">
             {attachedModifiers.map((mod) =>
-              renderModifier(mod, !mod.isSizeModifier && !sizeIsSelected && sizeModifier !== null),
+              renderModifier(mod, !mod.isSizeModifier && !sizeIsSelected && sizeModifier !== null, false, true),
             )}
           </div>
         )}
@@ -436,7 +517,7 @@ export function KioskCustomizeScreen({
         <button
           type="button"
           disabled={!canAddToCart}
-          onClick={() => canAddToCart && onAddToCart(item, selectedOptions, qty)}
+          onClick={() => canAddToCart && onAddToCart(item, selectedOptions, qty, pizzaSides)}
           className={cn(
             'flex flex-1 items-center justify-center gap-1 rounded-2xl px-5 py-3 text-base font-semibold text-white transition-colors',
             canAddToCart ? 'bg-[#ED7C69] hover:bg-[#E06A55]' : 'cursor-not-allowed bg-[#D9D9D9]',
@@ -447,5 +528,20 @@ export function KioskCustomizeScreen({
         </button>
       </div>
     </div>
+  );
+}
+
+/** Pizza outline with the chosen half (or all of it) filled — the kiosk's side icons. */
+function PizzaSideIcon({ side, active }: { side: PizzaSide; active: boolean }) {
+  const fill = active ? '#ED7C69' : '#D9D9D9';
+  return (
+    <svg viewBox="0 0 24 24" className="h-7 w-7" aria-hidden>
+      <circle cx="12" cy="12" r="10" fill="none" stroke={active ? '#ED7C69' : '#B7B7B7'} strokeWidth="1.5" />
+      {side === 'whole' ? (
+        <circle cx="12" cy="12" r="7.5" fill={fill} />
+      ) : (
+        <path d={side === 'left' ? 'M12 4.5a7.5 7.5 0 0 0 0 15z' : 'M12 4.5a7.5 7.5 0 0 1 0 15z'} fill={fill} />
+      )}
+    </svg>
   );
 }
