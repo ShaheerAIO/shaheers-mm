@@ -1,39 +1,49 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import aioMark from '@/assets/aio-mark.svg';
 import { useParams } from 'react-router-dom';
-import { Loader2, MessageSquare } from 'lucide-react';
+import { ListChecks, Loader2, MessageSquare } from 'lucide-react';
 import { toast } from 'sonner';
 import { useMenuStore } from '@/store/menuStore';
-import { getSharedSnapshot, addFeedback, type SharedSnapshot } from '@/lib/shares';
+import { getSharedSnapshot, addFeedback, uploadFeedbackImage, type SharedSnapshot } from '@/lib/shares';
+import { itemsTarget, targetKey, targetTitle, type FeedbackTarget } from '@/lib/feedbackTargets';
 import { POSPreview } from '@/components/menu-builder/POSPreview';
 import { KioskPreview } from '@/components/menu-builder/kiosk-preview/KioskPreview';
-import { ShareFeedbackProvider } from '@/contexts/ShareFeedbackContext';
+import { ShareFeedbackProvider, type ShareFeedbackValue } from '@/contexts/ShareFeedbackContext';
+import { FeedbackImagePicker } from '@/components/share/FeedbackImagePicker';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { cn } from '@/lib/utils';
 import type { Item } from '@/types/menu';
 
 type LoadState = 'loading' | 'invalid' | 'error' | 'ready';
-interface SentNote { label: string; note: string }
+interface SentNote { label: string; note: string; images: number }
 
 const NAME_KEY = 'share-feedback-name';
+/** The server's limit on targets per note. */
+const MAX_BULK_ITEMS = 100;
 
 export default function SharePreview() {
   const { token = '' } = useParams();
   const [state, setState] = useState<LoadState>('loading');
   const [shared, setShared] = useState<SharedSnapshot | null>(null);
   const [mode, setMode] = useState<'pos' | 'kiosk'>('pos');
-  const [notedIds, setNotedIds] = useState<Set<number>>(new Set());
+  const [noted, setNoted] = useState<Set<string>>(new Set());
   const [sent, setSent] = useState<SentNote[]>([]);
-  const [noteItem, setNoteItem] = useState<Item | null>(null);
+  const [noteTarget, setNoteTarget] = useState<FeedbackTarget | null>(null);
   const [noteText, setNoteText] = useState('');
+  const [noteFiles, setNoteFiles] = useState<File[]>([]);
   const [generalText, setGeneralText] = useState('');
+  const [generalFiles, setGeneralFiles] = useState<File[]>([]);
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [panelOpen, setPanelOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [clientName, setClientName] = useState(() => localStorage.getItem(NAME_KEY) ?? '');
+  // Images already uploaded, so retrying a note that failed doesn't upload them again.
+  const uploadedKeys = useRef(new WeakMap<File, string>());
 
   useEffect(() => {
     let cancelled = false;
@@ -59,16 +69,40 @@ export default function SharePreview() {
     };
   }, [token]);
 
-  const contextValue = useMemo(
+  const contextValue = useMemo<ShareFeedbackValue>(
     () => ({
-      notedItemIds: notedIds,
-      openItemNote: (item: Item) => {
+      noted,
+      openNote: (target) => {
         setNoteText('');
-        setNoteItem(item);
+        setNoteFiles([]);
+        setNoteTarget(target);
       },
+      selecting,
+      selectedItemIds: selectedIds,
+      toggleItem: (item: Item) =>
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          if (!next.delete(item.id)) next.add(item.id);
+          return next;
+        }),
     }),
-    [notedIds],
+    [noted, selecting, selectedIds],
   );
+
+  const setSelectMode = (on: boolean) => {
+    setSelecting(on);
+    setSelectedIds(new Set());
+  };
+
+  const requestBulkChange = () => {
+    const menu = useMenuStore.getState();
+    const picked = menu.items.filter((i) => selectedIds.has(i.id));
+    if (picked.length > MAX_BULK_ITEMS) {
+      toast.error(`Select up to ${MAX_BULK_ITEMS} items at a time.`);
+      return;
+    }
+    if (picked.length) contextValue.openNote(itemsTarget(menu, picked));
+  };
 
   const updateName = (v: string) => {
     setClientName(v);
@@ -80,22 +114,40 @@ export default function SharePreview() {
     return menus.find((m) => m.id === selectedMenuId)?.menuName;
   };
 
-  const submitItemNote = async () => {
-    if (!noteItem || !noteText.trim()) return;
-    const itemName = noteItem.posDisplayName || noteItem.itemName;
+  /** Uploads the images, then sends one note. Throws with a readable message. */
+  const send = async (target: FeedbackTarget, note: string, files: File[]) => {
+    const imageKeys: string[] = [];
+    for (const file of files) {
+      let key = uploadedKeys.current.get(file);
+      if (!key) {
+        key = await uploadFeedbackImage(token, file);
+        uploadedKeys.current.set(file, key);
+      }
+      imageKeys.push(key);
+    }
+    await addFeedback(token, {
+      ...target,
+      menuName: target.kind === 'general' ? undefined : currentMenuName(),
+      clientName: clientName.trim() || undefined,
+      note,
+      imageKeys,
+    });
+    setSent((prev) => [...prev, { label: targetTitle(target.kind, target.labels), note, images: files.length }]);
+  };
+
+  const submitNote = async () => {
+    if (!noteTarget || !noteText.trim()) return;
     setBusy(true);
     try {
-      await addFeedback(token, {
-        itemId: noteItem.id,
-        itemName,
-        menuName: currentMenuName(),
-        clientName: clientName.trim() || undefined,
-        note: noteText.trim(),
-      });
+      await send(noteTarget, noteText.trim(), noteFiles);
       toast.success('Note sent');
-      setNotedIds((prev) => new Set(prev).add(noteItem.id));
-      setSent((prev) => [...prev, { label: itemName, note: noteText.trim() }]);
-      setNoteItem(null);
+      setNoted((prev) => {
+        const next = new Set(prev);
+        for (const id of noteTarget.ids) next.add(targetKey(noteTarget.kind, id));
+        return next;
+      });
+      if (noteTarget.kind === 'item' && noteTarget.ids.length > 1) setSelectMode(false);
+      setNoteTarget(null);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not send note');
     } finally {
@@ -107,14 +159,10 @@ export default function SharePreview() {
     if (!generalText.trim()) return;
     setBusy(true);
     try {
-      await addFeedback(token, {
-        itemId: null,
-        clientName: clientName.trim() || undefined,
-        note: generalText.trim(),
-      });
+      await send({ kind: 'general', ids: [], labels: [], context: null }, generalText.trim(), generalFiles);
       toast.success('Feedback sent');
-      setSent((prev) => [...prev, { label: 'General', note: generalText.trim() }]);
       setGeneralText('');
+      setGeneralFiles([]);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not send feedback');
     } finally {
@@ -174,10 +222,21 @@ export default function SharePreview() {
             </button>
           ))}
         </div>
-        <Button size="sm" variant="outline" className="justify-self-end" onClick={() => setPanelOpen(true)}>
-          <MessageSquare className="mr-1.5 h-4 w-4" />
-          Feedback{sent.length > 0 ? ` (${sent.length})` : ''}
-        </Button>
+        <div className="flex items-center gap-2 justify-self-end">
+          <Button
+            size="sm"
+            variant={selecting ? 'default' : 'outline'}
+            aria-pressed={selecting}
+            onClick={() => setSelectMode(!selecting)}
+          >
+            <ListChecks className="mr-1.5 h-4 w-4" />
+            {selecting ? 'Done selecting' : 'Select items'}
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => setPanelOpen(true)}>
+            <MessageSquare className="mr-1.5 h-4 w-4" />
+            Feedback{sent.length > 0 ? ` (${sent.length})` : ''}
+          </Button>
+        </div>
       </header>
 
       <ShareFeedbackProvider value={contextValue}>
@@ -186,24 +245,57 @@ export default function SharePreview() {
         </div>
       </ShareFeedbackProvider>
 
-      <Dialog open={!!noteItem} onOpenChange={(o) => !o && setNoteItem(null)}>
+      {selecting && (
+        <div
+          role="region"
+          aria-label="Selected items"
+          className="flex flex-wrap items-center justify-center gap-3 border-t border-border bg-card px-4 py-3 text-sm"
+        >
+          {selectedIds.size === 0 ? (
+            <span className="text-muted-foreground">Tick items to request one change for all of them.</span>
+          ) : (
+            <span className="font-medium">{selectedIds.size} selected</span>
+          )}
+          <Button size="sm" disabled={selectedIds.size === 0} onClick={requestBulkChange}>
+            Request change
+          </Button>
+          <Button size="sm" variant="outline" disabled={selectedIds.size === 0} onClick={() => setSelectedIds(new Set())}>
+            Clear
+          </Button>
+        </div>
+      )}
+
+      <Dialog open={!!noteTarget} onOpenChange={(o) => !o && !busy && setNoteTarget(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{noteItem ? noteItem.posDisplayName || noteItem.itemName : ''}</DialogTitle>
+            <DialogTitle className="break-words">
+              {noteTarget ? targetTitle(noteTarget.kind, noteTarget.labels) : ''}
+            </DialogTitle>
+            {noteTarget?.context ? (
+              <DialogDescription className="whitespace-pre-line">{noteTarget.context}</DialogDescription>
+            ) : (
+              <DialogDescription className="sr-only">Leave a note for the menu team</DialogDescription>
+            )}
           </DialogHeader>
           <Textarea
             autoFocus
-            placeholder="What should change?"
+            placeholder={
+              noteTarget && noteTarget.ids.length > 1
+                ? 'What should change for all of these? e.g. raise prices by $1'
+                : 'What should change?'
+            }
             maxLength={2000}
             rows={5}
             value={noteText}
             onChange={(e) => setNoteText(e.target.value)}
           />
+          <FeedbackImagePicker files={noteFiles} onChange={setNoteFiles} disabled={busy} />
           <DialogFooter>
-            <Button variant="outline" onClick={() => setNoteItem(null)}>
+            <Button variant="outline" onClick={() => setNoteTarget(null)} disabled={busy}>
               Cancel
             </Button>
-            <Button onClick={submitItemNote} disabled={busy || !noteText.trim()}>
+            <Button onClick={submitNote} disabled={busy || !noteText.trim()}>
+              {busy && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
               Submit
             </Button>
           </DialogFooter>
@@ -227,7 +319,9 @@ export default function SharePreview() {
               value={generalText}
               onChange={(e) => setGeneralText(e.target.value)}
             />
+            <FeedbackImagePicker files={generalFiles} onChange={setGeneralFiles} disabled={busy} />
             <Button onClick={submitGeneral} disabled={busy || !generalText.trim()}>
+              {busy && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
               Submit
             </Button>
           </div>
@@ -239,8 +333,13 @@ export default function SharePreview() {
               <ul className="space-y-2">
                 {sent.map((n, i) => (
                   <li key={i} className="rounded-md border border-border p-2 text-sm">
-                    <div className="text-xs font-semibold text-muted-foreground">{n.label}</div>
+                    <div className="break-words text-xs font-semibold text-muted-foreground">{n.label}</div>
                     <div className="whitespace-pre-wrap">{n.note}</div>
+                    {n.images > 0 && (
+                      <div className="mt-1 text-xs text-muted-foreground">
+                        {n.images} {n.images === 1 ? 'image' : 'images'} attached
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
