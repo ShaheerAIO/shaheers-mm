@@ -1,197 +1,241 @@
 import { useState } from 'react';
 import { useMenuStore } from '@/store/menuStore';
-import { cn } from '@/lib/utils';
-import { ChevronLeft, Minus, Plus, UtensilsCrossed } from 'lucide-react';
-import type { Item } from '@/types/menu';
-import { effectiveUnitPrice } from '@/lib/posPricing';
-import { pizzaToppingLabel } from '@/lib/pizza';
+import type { Item, Modifier } from '@/types/menu';
+import { isPizzaGroup, pizzaToppingLabel } from '@/lib/pizza';
+import { filterRootItemModifiers, getChildModifiersForInit } from '../pos-preview/ModifierPanel';
+import { K, dp, footerButton, kioskMoney, kioskUnitPrice } from './kioskTheme';
+import { KButton, KFooter, KGoBack, KImage, KQtyButton } from './kioskUi';
 import type { CartLine } from './KioskPreview';
 
 interface KioskCartScreenProps {
+  /** "cart" = ViewCartActivity ("Your cart"); "review" = CheckoutActivity ("Review your order"). */
+  variant: 'cart' | 'review';
   lines: CartLine[];
   subtotal: number;
   onBack: () => void;
+  onAddMore: () => void;
   onRemove: (lineId: string) => void;
   onChangeQty: (lineId: string, qty: number) => void;
   onEditLine: (lineId: string) => void;
-  onClear: () => void;
+  /** "Empty cart" (cart) / "Cancel order" (review). */
+  onSecondary: () => void;
   onCheckout: () => void;
 }
 
-/** Kiosk "Review your order": line list with edit/qty/remove + Subtotal. */
+interface SummaryGroup {
+  name: string;
+  entries: string[];
+}
+
+/**
+ * Kiosk cart and order review (`res/layout/activity_view_cart.xml`, `activity_checkout.xml`,
+ * rows `row_cart.xml` via `adapters/checkout/CartAdapter.kt`): line rows with an Edit strip on
+ * the image, option text per group, Remove and ± on the right, a white Subtotal bar, then
+ * Empty cart / Cancel order and Checkout ($x).
+ */
 export function KioskCartScreen({
+  variant,
   lines,
   subtotal,
   onBack,
+  onAddMore,
   onRemove,
   onChangeQty,
   onEditLine,
-  onClear,
+  onSecondary,
   onCheckout,
 }: KioskCartScreenProps) {
-  const { modifiers, modifierOptions, modifierModifierOptions } = useMenuStore();
+  const { itemModifiers, modifiers, modifierOptions, modifierModifierOptions } = useMenuStore();
+  const isReview = variant === 'review';
 
-  /** Dot-joined option names for a line ("Medium · Warm it up"). */
-  const optionSummary = (line: CartLine): string =>
-    Object.entries(line.selectedOptions)
-      .flatMap(([modId, ids]) => ids.map((optionId) => [Number(modId), optionId] as const))
-      .map(([modId, optionId]) => {
-        const option = modifierOptions.find((o) => o.id === optionId);
-        if (!option) return null;
-        return pizzaToppingLabel(option.posDisplayName || option.optionName, line.pizzaSides?.[modId]?.[optionId]);
+  /**
+   * Option text per group (`utils/Extensions.kt:603`): the group name, then one line per option,
+   * "2x " for repeats and "+$x.xx" when priced. Options of a nested pizza group carry their side.
+   */
+  const summarize = (line: CartLine): SummaryGroup[] => {
+    const roots = filterRootItemModifiers(
+      itemModifiers
+        .filter((im) => im.itemId === line.item.id)
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+        .map((im) => modifiers.find((m) => m.id === im.modifierId))
+        .filter((m): m is Modifier => m !== undefined),
+      modifiers,
+    );
+    const entriesFor = (modId: number, withSide: boolean): string[] => {
+      const ids = line.selectedOptions[modId] ?? [];
+      const seen: number[] = [];
+      for (const id of ids) if (!seen.includes(id)) seen.push(id);
+      return seen.map((id) => {
+        const mmo = modifierModifierOptions.find((m) => m.modifierId === modId && m.modifierOptionId === id);
+        const option = modifierOptions.find((o) => o.id === id);
+        const base = mmo?.optionDisplayName || option?.optionName || '';
+        const name = withSide ? pizzaToppingLabel(base, line.pizzaSides?.[modId]?.[id]) : base;
+        const n = ids.filter((x) => x === id).length;
+        const price = mmo?.maxLimit ? `+$${kioskMoney(mmo.maxLimit)}` : '';
+        return `${n > 1 ? `${n}x ` : ''}${name}${price}`;
+      });
+    };
+    return roots
+      .map((root) => {
+        const children = getChildModifiersForInit(root, modifiers);
+        const nestedPizza = isPizzaGroup(root, true) && children.length > 0;
+        const entries =
+          children.length > 0
+            ? children.flatMap((c) => entriesFor(c.id, nestedPizza))
+            : entriesFor(root.id, false);
+        return { name: root.modifierName, entries };
       })
-      .filter((n): n is string => !!n)
-      .join(' · ');
+      .filter((g) => g.entries.length > 0);
+  };
 
   return (
-    <div className="flex h-full flex-col bg-[#FAFAFA]">
-      {/* Header */}
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-black/5 bg-white px-4 py-3">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onBack}
-            className="flex h-9 w-9 items-center justify-center rounded-full text-[#6B6B6B] hover:bg-[#F1F1F1]"
-            aria-label="Back"
-          >
-            <ChevronLeft className="h-5 w-5" />
-          </button>
-          <h2 className="text-base font-semibold text-[#242528]">Review your order</h2>
+    <div className="flex h-full min-h-0 flex-col" style={{ background: K.screen }}>
+      <KGoBack onClick={onBack} />
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="flex items-center justify-between" style={{ margin: `${dp(isReview ? 8 : 30)} ${dp(20)} 0 ${dp(17)}` }}>
+          <h2 style={{ fontSize: dp(24), fontWeight: 500 }}>
+            {isReview ? 'Review your order' : `Your cart (${lines.length})`}
+          </h2>
+          {lines.length > 0 && (
+            <button type="button" onClick={onAddMore} style={{ color: K.primary, fontSize: isReview ? dp(18) : undefined }}>
+              + Add more
+            </button>
+          )}
         </div>
-        <button
-          type="button"
-          onClick={onBack}
-          className="text-sm font-semibold text-[#ED7C69] hover:opacity-80"
-        >
-          + Add more
-        </button>
-      </div>
 
-      {/* Lines */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {lines.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-sm text-[#9A9A9A]">
-            Your cart is empty
+          <div className="flex flex-col items-center" style={{ marginTop: dp(50), gap: dp(16) }}>
+            <span style={{ color: '#797979' }}>Your cart is empty</span>
+            <KButton variant="primary" onClick={onAddMore} style={{ fontWeight: 500, padding: `${dp(10)} ${dp(20)}` }}>
+              + Add Items
+            </KButton>
           </div>
         ) : (
-          <div className="space-y-3">
-            {lines.map((line) => {
-              const unit = effectiveUnitPrice(
-                line.item.itemPrice,
-                line.selectedOptions,
-                modifiers,
-                modifierModifierOptions,
-              );
-              const lineTotal = unit * line.qty;
-              const summary = optionSummary(line);
-              return (
-                <div key={line.lineId} className="flex gap-3 rounded-2xl bg-white p-3 shadow-sm ring-1 ring-black/5">
-                  <EditThumb item={line.item} onEdit={() => onEditLine(line.lineId)} />
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="truncate text-sm font-semibold text-[#242528]">
-                        {line.item.posDisplayName || line.item.itemName}
-                      </span>
-                      <span className="shrink-0 text-sm font-semibold tabular-nums text-[#242528]">
-                        ${lineTotal.toFixed(2)}
-                      </span>
-                    </div>
-                    {summary && <p className="truncate text-xs text-[#9A9A9A]">{summary}</p>}
-                    <div className="mt-2 flex items-center justify-between">
-                      <button
-                        type="button"
-                        onClick={() => onRemove(line.lineId)}
-                        className="text-sm font-medium text-[#ED7C69] hover:opacity-80"
-                      >
-                        Remove
-                      </button>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => (line.qty <= 1 ? onRemove(line.lineId) : onChangeQty(line.lineId, line.qty - 1))}
-                          className="flex h-7 w-7 items-center justify-center rounded-full bg-[#ED7C69] text-white"
-                        >
-                          <Minus className="h-3.5 w-3.5" />
-                        </button>
-                        <span className="w-5 text-center text-sm font-semibold tabular-nums text-[#242528]">
-                          {line.qty}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => onChangeQty(line.lineId, line.qty + 1)}
-                          className="flex h-7 w-7 items-center justify-center rounded-full bg-[#ED7C69] text-white"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          <>
+            <div style={{ marginTop: dp(10) }}>
+              {lines.map((line) => (
+                <CartRow
+                  key={line.lineId}
+                  line={line}
+                  groups={summarize(line)}
+                  lineTotal={kioskUnitPrice(line.item.itemPrice, line.selectedOptions, modifierModifierOptions) * line.qty}
+                  onEdit={() => onEditLine(line.lineId)}
+                  onRemove={() => onRemove(line.lineId)}
+                  onChangeQty={(q) => onChangeQty(line.lineId, q)}
+                />
+              ))}
+            </div>
+            <div
+              className="flex items-center justify-between"
+              style={{ marginTop: dp(40), background: K.white, padding: `${dp(3)} ${dp(50)}`, color: K.dullBlack, fontWeight: 500 }}
+            >
+              <span style={{ fontSize: dp(20) }}>Subtotal</span>
+              <span className="tabular-nums" style={{ fontSize: dp(24) }}>
+                ${kioskMoney(subtotal)}
+              </span>
+            </div>
+          </>
         )}
       </div>
-
-      {/* Subtotal + footer */}
-      <div className="shrink-0 space-y-3 border-t border-black/5 bg-white px-4 py-4">
-        <div className="flex items-center justify-between">
-          <span className="text-base font-semibold text-[#242528]">Subtotal</span>
-          <span className="text-xl font-bold tabular-nums text-[#242528]">${subtotal.toFixed(2)}</span>
-        </div>
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onClear}
-            disabled={lines.length === 0}
-            className="rounded-2xl border border-[#ED7C69] px-5 py-3 text-sm font-semibold text-[#ED7C69] transition-colors hover:bg-[#ED7C69]/5 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Cancel order
-          </button>
-          <button
-            type="button"
-            onClick={onCheckout}
-            disabled={lines.length === 0}
-            className={cn(
-              'flex flex-1 items-center justify-center gap-1 rounded-2xl px-5 py-3 text-base font-semibold text-white transition-colors',
-              lines.length === 0 ? 'cursor-not-allowed bg-[#D9D9D9]' : 'bg-[#ED7C69] hover:bg-[#E06A55]',
-            )}
-          >
-            <span>Checkout</span>
-            <span className="tabular-nums">(${subtotal.toFixed(2)})</span>
-          </button>
-        </div>
-      </div>
+      <KFooter
+        left={
+          <KButton variant="outline" disabled={lines.length === 0} onClick={onSecondary} style={footerButton}>
+            {isReview ? 'Cancel order' : 'Empty cart'}
+          </KButton>
+        }
+        right={
+          <KButton variant="primary" disabled={lines.length === 0} onClick={onCheckout} style={footerButton}>
+            Checkout (${kioskMoney(subtotal)})
+          </KButton>
+        }
+      />
     </div>
   );
 }
 
-/** Line thumbnail with an "Edit" label overlay; tapping it re-opens customize. */
-function EditThumb({ item, onEdit }: { item: Item; onEdit: () => void }) {
-  const [imgError, setImgError] = useState(false);
-  const showImage = item.kioskItemImage && !imgError;
+function CartRow({
+  line,
+  groups,
+  lineTotal,
+  onEdit,
+  onRemove,
+  onChangeQty,
+}: {
+  line: CartLine;
+  groups: SummaryGroup[];
+  lineTotal: number;
+  onEdit: () => void;
+  onRemove: () => void;
+  onChangeQty: (qty: number) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const item: Item = line.item;
+  const qtyMin = item.orderQuantityLimit && item.minLimit > 0 ? item.minLimit : 1;
+  const qtyMax = item.noMaxLimit || !item.orderQuantityLimit || item.maxLimit <= 0 ? Number.POSITIVE_INFINITY : item.maxLimit;
+  // Collapsed to 6 lines until "See more" (CartAdapter.kt:49).
+  const textLines = groups.flatMap((g) => [
+    { text: g.name, isGroup: true },
+    ...g.entries.map((text) => ({ text, isGroup: false })),
+  ]);
+  const shown = expanded ? textLines : textLines.slice(0, 6);
+
   return (
-    <button
-      type="button"
-      onClick={onEdit}
-      className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-[#F1F1F1]"
-      aria-label="Edit item"
-    >
-      {showImage ? (
-        <img
-          src={item.kioskItemImage}
-          alt={item.itemName}
-          className="h-full w-full object-cover"
-          onError={() => setImgError(true)}
-        />
-      ) : (
-        <div className="flex h-full w-full items-center justify-center text-[#C9C9C9]">
-          <UtensilsCrossed className="h-6 w-6" />
+    <div className="flex" style={{ padding: `0 ${dp(20)}`, marginTop: dp(10) }}>
+      <button
+        type="button"
+        onClick={onEdit}
+        className="relative shrink-0 overflow-hidden"
+        style={{ width: dp(85), height: dp(85), marginLeft: dp(4), borderRadius: dp(10) }}
+        aria-label={`Edit ${item.itemName}`}
+      >
+        <KImage src={item.kioskItemImage} alt={item.itemName} fit="cover" style={{ width: '100%', height: '100%' }} iconSize={24} />
+        <span
+          className="absolute inset-x-0 bottom-0 text-center"
+          style={{ background: 'rgba(255,255,255,0.85)', color: K.primary, borderRadius: `0 0 ${dp(8)} ${dp(8)}` }}
+        >
+          Edit
+        </span>
+      </button>
+
+      <div className="min-w-0 flex-1" style={{ margin: `${dp(10)} 0 0 ${dp(10)}` }}>
+        <div className="flex items-start justify-between" style={{ gap: dp(10) }}>
+          <span className="truncate">{item.itemName}</span>
+          <span className="shrink-0 tabular-nums" style={{ marginRight: dp(16) }}>
+            ${kioskMoney(lineTotal)}
+          </span>
         </div>
-      )}
-      <span className="absolute inset-x-0 bottom-0 bg-white/85 py-0.5 text-center text-[10px] font-semibold text-[#ED7C69]">
-        Edit
-      </span>
-    </button>
+        <div className="flex items-start justify-between" style={{ gap: dp(10) }}>
+          <div className="min-w-0" style={{ marginTop: dp(8) }}>
+            {shown.map(({ text, isGroup }, i) => (
+              <div
+                key={i}
+                style={{ color: isGroup ? K.snack : K.grey, fontWeight: isGroup ? 500 : 400, marginBottom: dp(12) }}
+              >
+                {text}
+              </div>
+            ))}
+            {groups.length > 0 && textLines.length > 6 && (
+              <button
+                type="button"
+                onClick={() => setExpanded((v) => !v)}
+                style={{ color: K.primary, padding: `${dp(5)} 0` }}
+              >
+                {expanded ? 'See less' : 'See more'}
+              </button>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center" style={{ marginRight: dp(16), gap: dp(10), marginTop: dp(4) }}>
+            <button type="button" onClick={onRemove} style={{ color: K.primary, marginRight: dp(6) }}>
+              Remove
+            </button>
+            <KQtyButton kind="minus" size={30} disabled={line.qty <= qtyMin} onClick={() => onChangeQty(line.qty - 1)} label="Decrease quantity" />
+            <span className="text-center tabular-nums" style={{ minWidth: dp(24) }}>
+              {line.qty}
+            </span>
+            <KQtyButton kind="plus" size={30} disabled={line.qty >= qtyMax} onClick={() => onChangeQty(line.qty + 1)} label="Increase quantity" />
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }

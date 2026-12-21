@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useMenuStore } from '@/store/menuStore';
 import { Upload } from 'lucide-react';
 import {
@@ -9,8 +9,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { Item } from '@/types/menu';
-import { effectiveUnitPrice } from '@/lib/posPricing';
 import type { PizzaSelections } from '@/lib/pizza';
+import { kioskUnitPrice } from './kioskTheme';
 import { KioskMenuScreen } from './KioskMenuScreen';
 import { KioskCustomizeScreen } from './KioskCustomizeScreen';
 import { KioskCartScreen } from './KioskCartScreen';
@@ -27,32 +27,62 @@ export interface CartLine {
   pizzaSides?: PizzaSelections;
 }
 
-// Design flow: single scrolling menu list → item detail → cart → checkout →
-// confirmation.
-type Screen = 'menu' | 'customize' | 'cart' | 'checkout' | 'confirmation';
+/**
+ * The kiosk's flow (android-kiosk `ui/main/`): MenuItemsActivity → ModifierViewActivity (item,
+ * with ItemCustomizeActivity behind "Customize item") → ViewCartActivity ("Your cart") →
+ * CheckoutActivity ("Review your order") → PayByCardActivity (totals, "Proceed to payment") →
+ * payment done.
+ */
+type Screen = 'menu' | 'item' | 'cart' | 'review' | 'checkout' | 'confirmation';
+
+/** Kiosk viewport in dp (portrait 1080×1920 px at 1.5 density). */
+const DEVICE_W = 720;
+const DEVICE_H = 1280;
+/** The frame may show as little as 80% of the device's height so text stays readable. */
+const MIN_VISIBLE_H = 1024;
 
 /**
- * Kiosk preview: renders the menu the way the Android kiosk displays it so menu
- * engineers can verify items/categories/prices/subtotals after editing. Mirrors
- * POSPreview's local-state model; reuses the shared size-aware pricing math.
+ * Kiosk preview: the menu as the Android kiosk shows it, so menu engineers and customers can
+ * check items, categories, modifiers and prices. Local cart state, like POSPreview.
  */
 export function KioskPreview() {
-  const { menus, selectedMenuId, setSelectedMenu, isDataLoaded, modifiers, modifierModifierOptions } =
-    useMenuStore();
+  const { menus, selectedMenuId, setSelectedMenu, isDataLoaded, modifierModifierOptions } = useMenuStore();
 
   const [cartLines, setCartLines] = useState<CartLine[]>([]);
   const [screen, setScreen] = useState<Screen>('menu');
   const [customizeItem, setCustomizeItem] = useState<Item | null>(null);
   const [editingLineId, setEditingLineId] = useState<string | null>(null);
-  /** Bumps so a fresh customize remounts with default selections. */
+  /** Where "Go back" / "Update cart" return to from the item screen and the review screen. */
+  const [itemReturn, setItemReturn] = useState<Screen>('menu');
+  const [reviewReturn, setReviewReturn] = useState<Screen>('menu');
+  /** Bumps so a fresh item screen remounts with default selections. */
   const [newInstance, setNewInstance] = useState(0);
 
-  const addToCart = (
-    item: Item,
-    selectedOptions: Record<number, number[]> = {},
-    qty = 1,
-    pizzaSides?: PizzaSelections,
-  ) => {
+  // Size the device: one dp = min(width / 720, height / 1024) px; the frame is 720 dp wide and
+  // up to 1280 dp tall.
+  const areaRef = useRef<HTMLDivElement>(null);
+  const [area, setArea] = useState({ w: 0, h: 0 });
+  useLayoutEffect(() => {
+    const el = areaRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      setArea({ w: width, h: height });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isDataLoaded, selectedMenuId]);
+  const dpPx = area.w > 0 && area.h > 0 ? Math.min(area.w / DEVICE_W, area.h / MIN_VISIBLE_H) : 0;
+  const frameStyle = {
+    width: DEVICE_W * dpPx,
+    height: Math.min(area.h, DEVICE_H * dpPx),
+    '--kdp': `${dpPx}px`,
+    // TextStyle: 16sp Poppins regular, black.
+    fontSize: `${16 * dpPx}px`,
+    lineHeight: 1.35,
+  } as CSSProperties;
+
+  const addToCart = (item: Item, selectedOptions: Record<number, number[]>, qty: number, pizzaSides?: PizzaSelections) => {
     setCartLines((prev) => [
       ...prev,
       { lineId: `${item.id}-${Date.now()}-${Math.random()}`, item, qty, selectedOptions, pizzaSides },
@@ -65,30 +95,30 @@ export function KioskPreview() {
 
   const subtotal = useMemo(
     () =>
-      cartLines.reduce(
-        (s, l) =>
-          s + effectiveUnitPrice(l.item.itemPrice, l.selectedOptions, modifiers, modifierModifierOptions) * l.qty,
-        0,
-      ),
-    [cartLines, modifiers, modifierModifierOptions],
+      cartLines.reduce((s, l) => s + kioskUnitPrice(l.item.itemPrice, l.selectedOptions, modifierModifierOptions) * l.qty, 0),
+    [cartLines, modifierModifierOptions],
   );
-  const cartCount = useMemo(() => cartLines.reduce((n, l) => n + l.qty, 0), [cartLines]);
 
-  const handleSelectItem = (item: Item) => {
-    // Mirror the real kiosk: every item tap opens its detail/customize screen,
-    // and the user adds to cart from there — even items with no modifiers.
+  const openItem = (item: Item) => {
     setEditingLineId(null);
     setNewInstance((n) => n + 1);
     setCustomizeItem(item);
-    setScreen('customize');
+    setItemReturn('menu');
+    setScreen('item');
   };
 
-  const handleEditLine = (lineId: string) => {
+  const editLine = (lineId: string, from: Screen) => {
     const line = cartLines.find((l) => l.lineId === lineId);
     if (!line) return;
     setEditingLineId(lineId);
     setCustomizeItem(line.item);
-    setScreen('customize');
+    setItemReturn(from);
+    setScreen('item');
+  };
+
+  const openReview = (from: Screen) => {
+    setReviewReturn(from);
+    setScreen('review');
   };
 
   const editingLine = editingLineId ? cartLines.find((l) => l.lineId === editingLineId) : undefined;
@@ -113,6 +143,89 @@ export function KioskPreview() {
     );
   }
 
+  let content: JSX.Element;
+  if (screen === 'item' && customizeItem) {
+    content = (
+      <KioskCustomizeScreen
+        key={editingLineId ?? `new-${newInstance}`}
+        item={customizeItem}
+        initialSelectedOptions={editingLine?.selectedOptions}
+        initialQty={editingLine?.qty}
+        initialPizzaSides={editingLine?.pizzaSides}
+        cartLineCount={cartLines.length}
+        onAddToCart={(item, opts, qty, pizzaSides) => {
+          if (editingLineId) {
+            setCartLines((prev) =>
+              prev.map((l) => (l.lineId === editingLineId ? { ...l, selectedOptions: opts, qty, pizzaSides } : l)),
+            );
+          } else {
+            addToCart(item, opts, qty, pizzaSides);
+          }
+          setScreen(itemReturn);
+          setEditingLineId(null);
+          setCustomizeItem(null);
+        }}
+        onViewCart={() => cartLines.length > 0 && setScreen('cart')}
+        onBack={() => {
+          setScreen(itemReturn);
+          setEditingLineId(null);
+          setCustomizeItem(null);
+        }}
+      />
+    );
+  } else if (screen === 'cart' || screen === 'review') {
+    const isReview = screen === 'review';
+    content = (
+      <KioskCartScreen
+        variant={isReview ? 'review' : 'cart'}
+        lines={cartLines}
+        subtotal={subtotal}
+        onBack={() => setScreen(isReview ? reviewReturn : 'menu')}
+        onAddMore={() => setScreen('menu')}
+        onRemove={removeFromCart}
+        onChangeQty={changeQty}
+        onEditLine={(lineId) => editLine(lineId, screen)}
+        onSecondary={() => {
+          clearCart();
+          if (isReview) setScreen('menu');
+        }}
+        onCheckout={() => (isReview ? setScreen('checkout') : openReview('cart'))}
+      />
+    );
+  } else if (screen === 'checkout') {
+    content = (
+      <KioskCheckoutScreen
+        lines={cartLines}
+        subtotal={subtotal}
+        onBack={() => setScreen('review')}
+        onProceed={() => setScreen('confirmation')}
+      />
+    );
+  } else if (screen === 'confirmation') {
+    content = (
+      <KioskConfirmationScreen
+        onNewOrder={() => {
+          clearCart();
+          setScreen('menu');
+        }}
+      />
+    );
+  } else {
+    content = (
+      <KioskMenuScreen
+        onSelectItem={openItem}
+        cartLineCount={cartLines.length}
+        subtotal={subtotal}
+        onViewCart={() => setScreen('cart')}
+        onCheckout={() => openReview('menu')}
+        onStartNewOrder={() => {
+          clearCart();
+          setScreen('menu');
+        }}
+      />
+    );
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950">
       {/* Preview chrome: menu selector (not part of the kiosk screen) */}
@@ -134,76 +247,17 @@ export function KioskPreview() {
         </Select>
       </div>
 
-      {/* Vertical kiosk device frame — portrait 9:16; surrounding space is intentionally unused */}
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4">
-        <div className="flex aspect-[9/16] h-full max-w-full flex-col overflow-hidden rounded-3xl border border-black/10 bg-[#FAFAFA] shadow-xl">
-        {screen === 'customize' && customizeItem ? (
-          <KioskCustomizeScreen
-            key={editingLineId ?? `new-${newInstance}`}
-            item={customizeItem}
-            initialSelectedOptions={editingLine?.selectedOptions}
-            initialQty={editingLine?.qty}
-            initialPizzaSides={editingLine?.pizzaSides}
-            onAddToCart={(item, opts, qty, pizzaSides) => {
-              if (editingLineId) {
-                setCartLines((prev) =>
-                  prev.map((l) =>
-                    l.lineId === editingLineId ? { ...l, selectedOptions: opts, qty, pizzaSides } : l,
-                  ),
-                );
-                setScreen('cart');
-              } else {
-                addToCart(item, opts, qty, pizzaSides);
-                setScreen('menu');
-              }
-              setEditingLineId(null);
-              setCustomizeItem(null);
-            }}
-            onViewCart={() => setScreen('cart')}
-            cartCount={cartCount}
-            onBack={() => {
-              setScreen(editingLineId ? 'cart' : 'menu');
-              setEditingLineId(null);
-              setCustomizeItem(null);
-            }}
-          />
-        ) : screen === 'cart' ? (
-          <KioskCartScreen
-            lines={cartLines}
-            subtotal={subtotal}
-            onBack={() => setScreen('menu')}
-            onRemove={removeFromCart}
-            onChangeQty={changeQty}
-            onEditLine={handleEditLine}
-            onClear={clearCart}
-            onCheckout={() => setScreen('checkout')}
-          />
-        ) : screen === 'checkout' ? (
-          <KioskCheckoutScreen
-            lines={cartLines}
-            subtotal={subtotal}
-            onBack={() => setScreen('cart')}
-            onPlaceOrder={() => setScreen('confirmation')}
-          />
-        ) : screen === 'confirmation' ? (
-          <KioskConfirmationScreen
-            onNewOrder={() => {
-              clearCart();
-              setScreen('menu');
-            }}
-          />
-        ) : (
-          <KioskMenuScreen
-            onSelectItem={handleSelectItem}
-            cartCount={cartCount}
-            subtotal={subtotal}
-            onViewCart={() => setScreen('cart')}
-            onStartNewOrder={() => {
-              clearCart();
-              setScreen('menu');
-            }}
-          />
-        )}
+      {/* Portrait kiosk screen, sized in the device's dp */}
+      <div className="min-h-0 flex-1 overflow-hidden p-4">
+        <div ref={areaRef} className="flex h-full w-full items-center justify-center">
+          {dpPx > 0 && (
+            <div
+              className="flex flex-col overflow-hidden rounded-xl bg-[#FAFAFA] font-sans text-black shadow-xl"
+              style={frameStyle}
+            >
+              {content}
+            </div>
+          )}
         </div>
       </div>
     </div>
