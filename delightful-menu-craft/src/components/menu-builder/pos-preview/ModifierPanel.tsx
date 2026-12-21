@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect } from 'react';
 import { useMenuStore } from '@/store/menuStore';
 import { cn } from '@/lib/utils';
 import { CircleSlash, Info, Minus, Plus } from 'lucide-react';
+import { ModifierNoteBadge, OptionNoteBadge } from '@/contexts/ShareFeedbackContext';
 import type {
   Item,
   Modifier,
@@ -543,6 +544,7 @@ export function ModifierPanel({
           </span>
         )}
         <span className={cn('line-clamp-2 leading-[1.2]', isTsr ? 'text-[13px]' : 'text-[12px]')}>{name}</span>
+        {option && <OptionNoteBadge option={option} modifier={mod} className="absolute bottom-1 left-1" />}
       </>
     );
 
@@ -611,6 +613,7 @@ export function ModifierPanel({
         {child.posDisplayName || child.modifierName}
       </span>
       {groupMarks(child, isTsr ? 'text-[hsl(var(--pos-hold))]' : 'text-white')}
+      <ModifierNoteBadge modifier={child} className="absolute right-5 top-1" />
     </button>
   );
 
@@ -785,6 +788,7 @@ export function ModifierPanel({
                 >
                   <span className="line-clamp-3 text-[13px] leading-[1.2]">{mod.posDisplayName || mod.modifierName}</span>
                   {groupMarks(mod, 'text-[hsl(var(--pos-hold))]')}
+                  <ModifierNoteBadge modifier={mod} className="absolute right-5 top-1" />
                 </button>
               );
             })}
@@ -818,6 +822,7 @@ export function ModifierPanel({
                 >
                   <span className="line-clamp-3">{mod.posDisplayName || mod.modifierName}</span>
                   {groupMarks(mod, 'text-black')}
+                  <ModifierNoteBadge modifier={mod} className="absolute right-5 top-1" />
                 </div>
                 <div className="min-w-0 flex-1">
                   {isLocked(mod) ? (

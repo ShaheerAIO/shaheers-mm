@@ -2,9 +2,10 @@ import { useMemo, useRef, useState, useEffect, useCallback } from 'react';
 import { useMenuStore } from '@/store/menuStore';
 import { cn } from '@/lib/utils';
 import { RotateCcw, ShoppingCart, UtensilsCrossed } from 'lucide-react';
-import type { Item } from '@/types/menu';
+import type { Category, Item } from '@/types/menu';
 import { isVisibleOnChannel, isAvailableOnChannelAt } from '@/lib/visibility';
 import { collectCategorySubtreeIds } from '@/lib/categoryTree';
+import { CategoryNoteBadge } from '@/contexts/ShareFeedbackContext';
 import { KioskItemCard } from './KioskItemCard';
 
 interface KioskMenuScreenProps {
@@ -17,6 +18,7 @@ interface KioskMenuScreenProps {
 
 interface Section {
   categoryId: number;
+  category: Category;
   name: string;
   image: string;
   items: Item[];
@@ -88,6 +90,7 @@ export function KioskMenuScreen({
         }
         return {
           categoryId: cat.id,
+          category: cat,
           name: cat.posDisplayName || cat.categoryName,
           image: cat.kioskImage || cat.image,
           items: list,
@@ -208,7 +211,10 @@ export function KioskMenuScreen({
               ref={(el) => (sectionRefs.current[s.categoryId] = el)}
               className="scroll-mt-2 pb-6"
             >
-              <h2 className="mb-3 text-lg font-bold text-[#242528]">{s.name}</h2>
+              <h2 className="mb-3 flex items-center gap-2 text-lg font-bold text-[#242528]">
+                {s.name}
+                <CategoryNoteBadge category={s.category} />
+              </h2>
               <div className="grid grid-cols-2 gap-3">
                 {s.items.map((item) => (
                   <KioskItemCard key={item.id} item={item} onClick={() => onSelectItem(item)} />

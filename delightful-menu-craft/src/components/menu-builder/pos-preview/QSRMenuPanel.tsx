@@ -3,7 +3,7 @@ import { CircleSlash } from 'lucide-react';
 import { useMenuStore } from '@/store/menuStore';
 import { cn } from '@/lib/utils';
 import type { Item } from '@/types/menu';
-import { ItemNoteBadge } from '@/contexts/ShareFeedbackContext';
+import { CategoryNoteBadge, ItemNoteBadge } from '@/contexts/ShareFeedbackContext';
 import { POS_OUT_OF_STOCK, QSR_ITEM_TILE, posColor, posTint } from './posTileStyles';
 import { isAvailableOnChannelAt } from '@/lib/visibility';
 import { collectCategorySubtreeIds } from '@/lib/categoryTree';
@@ -88,6 +88,7 @@ export function QSRMenuPanel({ onAddToTicket, searchQuery = '' }: QSRMenuPanelPr
               style={{ backgroundColor: color }}
             >
               {category.posDisplayName || category.categoryName}
+              <CategoryNoteBadge category={category} className="absolute right-1 top-1" />
             </div>
 
             <div className="flex">
