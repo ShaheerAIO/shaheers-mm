@@ -3,6 +3,11 @@
  * browser a short-lived presigned S3 PUT URL; the file goes straight from the
  * browser to S3 and never passes through this server.
  *
+ * The one exception is images clients attach to preview-link feedback: those
+ * callers aren't signed in, so the server receives the bytes, checks them
+ * (sniffImage) and stores them itself (putFeedbackImage) under a key the
+ * database generated.
+ *
  * Credentials come from the SDK's default chain (the ECS task role on AWS).
  * The bucket is shared with other teams, so every key is forced under
  * `ops-menu-manager/` and `folder` is an allowlist. The bucket is private; the
@@ -45,7 +50,28 @@ function encodeObjectKey(key) {
   return key.split('/').map(encodeURIComponent).join('/');
 }
 
-function createUploadSigner(env = process.env) {
+const FEEDBACK_PREFIX = `${KEY_PREFIX}/feedback/`;
+
+/**
+ * The image type a file's first bytes prove, or null. The declared
+ * Content-Type is never trusted: it is whatever the client says.
+ * @param {Buffer} buf
+ * @returns {{ ext: 'jpg' | 'png' | 'webp', type: string } | null}
+ */
+function sniffImage(buf) {
+  if (!Buffer.isBuffer(buf)) return null;
+  const at = (offset, bytes) => buf.length >= offset + bytes.length && bytes.every((b, i) => buf[offset + i] === b);
+  if (at(0, [0xff, 0xd8, 0xff])) return { ext: 'jpg', type: 'image/jpeg' };
+  if (at(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return { ext: 'png', type: 'image/png' };
+  if (at(0, [0x52, 0x49, 0x46, 0x46]) && at(8, [0x57, 0x45, 0x42, 0x50])) return { ext: 'webp', type: 'image/webp' };
+  return null;
+}
+
+/**
+ * @param {object} [env]
+ * @param {{ s3?: { send: Function } }} [o]  s3: a stand-in S3 client (tests)
+ */
+function createUploadSigner(env = process.env, { s3 } = {}) {
   const bucket = (env.S3_BUCKET || '').trim();
   const region = (env.AWS_REGION || '').trim();
   const publicBase = (env.ASSET_PUBLIC_BASE_URL || '').trim().replace(/\/$/, '');
@@ -57,7 +83,7 @@ function createUploadSigner(env = process.env) {
 
   const client = missing.length
     ? null
-    : new S3Client({
+    : s3 || new S3Client({
         region,
         // The SDK's default flexible-checksum behavior signs an x-amz-checksum-crc32
         // header computed against an empty body (the file isn't available while
@@ -104,7 +130,25 @@ function createUploadSigner(env = process.env) {
     }
   }
 
-  return { handle, missing };
+  /** Stores a feedback image. Only keys under ops-menu-manager/feedback/ are accepted. */
+  async function putFeedbackImage(key, body, contentType) {
+    if (!client) throw new Error(`uploads are not configured (${missing.join(', ')})`);
+    if (typeof key !== 'string' || !key.startsWith(FEEDBACK_PREFIX) || key.includes('..')) {
+      throw new Error('refusing to store a feedback image outside the feedback prefix');
+    }
+    await client.send(new PutObjectCommand({
+      Bucket: bucket,
+      Key: key,
+      Body: body,
+      ContentType: contentType,
+      CacheControl: 'public, max-age=31536000, immutable',
+    }));
+  }
+
+  /** Public (CloudFront) URL for a stored key, or null when uploads aren't configured. */
+  const publicUrl = (key) => (publicBase ? `${publicBase}/${encodeObjectKey(key)}` : null);
+
+  return { handle, missing, canStore: Boolean(client), putFeedbackImage, publicUrl };
 }
 
-module.exports = { createUploadSigner, sanitizeName };
+module.exports = { createUploadSigner, sanitizeName, sniffImage };

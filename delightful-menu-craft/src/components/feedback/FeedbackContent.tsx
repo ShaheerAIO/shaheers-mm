@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Loader2, RefreshCw } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useWorkspaceSession } from '@/lib/workspaceSync';
 import { listFeedback, listShares, setFeedbackResolved, type ShareFeedback, type WorkspaceShare } from '@/lib/shares';
+import { useMenuStore } from '@/store/menuStore';
+import type { FeedbackTargetKind } from '@/lib/backend';
+import { KIND_LABEL, describeTarget, targetSummary, type MenuLookup } from '@/lib/feedbackTargets';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const fmtTime = (iso: string) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -14,18 +19,81 @@ function shareStatus(s: WorkspaceShare): string {
   return `Active, expires ${fmtDate(s.expiresAt)}`;
 }
 
-function NoteRow({ f, onToggle }: { f: ShareFeedback; onToggle: (f: ShareFeedback, checked: boolean) => void }) {
+const NOTE_GROUPS: { title: string; kinds: FeedbackTargetKind[] }[] = [
+  { title: 'Item notes', kinds: ['item'] },
+  { title: 'Category notes', kinds: ['category'] },
+  { title: 'Modifier notes', kinds: ['modifier', 'option'] },
+  { title: 'General notes', kinds: ['general'] },
+];
+
+const isHttpUrl = (u: string) => /^https?:\/\//i.test(u);
+
+/** What the note is about; hovering shows where it sits in the open project. */
+function NoteTarget({ f, lookup }: { f: ShareFeedback; lookup: MenuLookup }) {
+  if (f.targetKind === 'general') return null;
+  // Recomputed from the open project; the text captured with the note covers
+  // targets that have since been renamed, moved or deleted.
+  const live = describeTarget(lookup, f.targetKind, f.targetIds);
+  const context = live ?? f.context;
+  const label = (
+    <div className="flex min-w-0 items-baseline gap-2 text-[13px] font-medium text-ink">
+      <span className="shrink-0 rounded-[var(--aio-r-chip)] bg-surface-3 px-2 text-[12px] text-ink-muted">
+        {KIND_LABEL[f.targetKind]}
+      </span>
+      <span className="min-w-0 break-words">
+        {targetSummary(f.targetKind, f.targetLabels)}
+        {f.menuName && <span className="font-normal text-ink-muted"> · {f.menuName}</span>}
+      </span>
+    </div>
+  );
+  if (!context) return label;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <div tabIndex={0} className="w-fit max-w-full cursor-help rounded-[var(--aio-r-1)]">
+          {label}
+        </div>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" align="start" className="max-w-sm whitespace-pre-line">
+        {context}
+        {!live && <div className="mt-1 text-ink-muted">As it was when the note was left</div>}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function NoteRow({
+  f,
+  lookup,
+  onToggle,
+}: {
+  f: ShareFeedback;
+  lookup: MenuLookup;
+  onToggle: (f: ShareFeedback, checked: boolean) => void;
+}) {
   const resolved = f.resolvedAt != null;
+  const images = f.imageUrls.filter(isHttpUrl);
   return (
     <div className="flex items-start gap-3 rounded-[var(--aio-r-2)] border border-rule bg-surface px-3 py-2.5">
       <div className="min-w-0 flex-1">
-        {f.itemId != null && (
-          <div className="text-[13px] font-medium text-ink">
-            {f.itemName ?? 'Item'}
-            {f.menuName && <span className="font-normal text-ink-muted"> · {f.menuName}</span>}
+        <NoteTarget f={f} lookup={lookup} />
+        <p className={`text-[13px] text-ink-2 whitespace-pre-wrap break-words ${resolved ? 'line-through opacity-60' : ''}`}>{f.note}</p>
+        {images.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {images.map((url, i) => (
+              <a
+                key={url}
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Open image ${i + 1} in a new tab`}
+                className="block h-16 w-16 overflow-hidden rounded-[var(--aio-r-2)] border border-rule bg-surface-3 hover:border-ink-2"
+              >
+                <img src={url} alt="" loading="lazy" className="h-full w-full object-cover" />
+              </a>
+            ))}
           </div>
         )}
-        <p className={`text-[13px] text-ink-2 whitespace-pre-wrap break-words ${resolved ? 'line-through opacity-60' : ''}`}>{f.note}</p>
         <div className="text-[12px] text-ink-muted mt-0.5">
           {f.clientName ?? 'Anonymous'} · {fmtTime(f.createdAt)}
         </div>
@@ -45,6 +113,19 @@ export function FeedbackContent() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showResolved, setShowResolved] = useState(false);
+  const lookup: MenuLookup = useMenuStore(
+    useShallow((s) => ({
+      menus: s.menus,
+      categories: s.categories,
+      items: s.items,
+      categoryItems: s.categoryItems,
+      itemModifiers: s.itemModifiers,
+      categoryModifiers: s.categoryModifiers,
+      modifiers: s.modifiers,
+      modifierOptions: s.modifierOptions,
+      modifierModifierOptions: s.modifierModifierOptions,
+    })),
+  );
 
   const load = useCallback(async () => {
     if (!currentId) return;
@@ -86,10 +167,14 @@ export function FeedbackContent() {
     const sorted = [...shares].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return sorted
       .map((share) => {
-        const items = visible.filter((f) => f.shareId === share.id);
-        return { share, itemNotes: items.filter((f) => f.itemId != null), general: items.filter((f) => f.itemId == null) };
+        const notes = visible.filter((f) => f.shareId === share.id);
+        const sections = NOTE_GROUPS.map(({ title, kinds }) => ({
+          title,
+          notes: notes.filter((f) => kinds.includes(f.targetKind)),
+        })).filter((g) => g.notes.length > 0);
+        return { share, sections };
       })
-      .filter((g) => g.itemNotes.length + g.general.length > 0);
+      .filter((g) => g.sections.length > 0);
   }, [feedback, shares, showResolved]);
 
   return (
@@ -126,23 +211,17 @@ export function FeedbackContent() {
           </p>
         )}
 
-        {groups.map(({ share, itemNotes, general }) => (
+        {groups.map(({ share, sections }) => (
           <section key={share.id} className="space-y-3">
             <h3 className="text-[13px] font-semibold text-ink">
               Link created {fmtDate(share.createdAt)} <span className="font-normal text-ink-muted">· {shareStatus(share)}</span>
             </h3>
-            {itemNotes.length > 0 && (
-              <div className="space-y-2">
-                <div className="text-[12px] uppercase tracking-wide text-ink-muted">Item notes</div>
-                {itemNotes.map((f) => <NoteRow key={f.id} f={f} onToggle={toggle} />)}
+            {sections.map(({ title, notes }) => (
+              <div key={title} className="space-y-2">
+                <h4 className="text-[12px] font-medium text-ink-muted">{title}</h4>
+                {notes.map((f) => <NoteRow key={f.id} f={f} lookup={lookup} onToggle={toggle} />)}
               </div>
-            )}
-            {general.length > 0 && (
-              <div className="space-y-2">
-                <div className="text-[12px] uppercase tracking-wide text-ink-muted">General notes</div>
-                {general.map((f) => <NoteRow key={f.id} f={f} onToggle={toggle} />)}
-              </div>
-            )}
+            ))}
           </section>
         ))}
       </div>

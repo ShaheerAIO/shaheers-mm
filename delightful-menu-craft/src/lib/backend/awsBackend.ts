@@ -21,6 +21,7 @@ import type {
   ShareFeedbackRow,
   SharedSnapshotRow,
   ShareRow,
+  UploadedFeedbackImage,
   UserRole,
   WorkspaceMeta,
   WorkspaceRow,
@@ -213,8 +214,9 @@ export function createAwsBackend(): Backend {
         throw e;
       }
     },
-    addShareFeedback: (token, { itemId, itemName, menuName, clientName, note }) =>
-      publicApi('POST', `/share/${enc(token)}/feedback`, { body: { itemId, itemName, menuName, clientName, note } }),
+    addShareFeedback: (token, feedback) => publicApi('POST', `/share/${enc(token)}/feedback`, { body: feedback }),
+    uploadShareFeedbackImage: (token, file, contentType) =>
+      publicApi<UploadedFeedbackImage>('POST', `/share/${enc(token)}/images`, { raw: { data: file, type: contentType } }),
     listShareFeedback: (workspaceId) => api<ShareFeedbackRow[]>('GET', `/workspaces/${enc(workspaceId)}/feedback`),
     setShareFeedbackResolved: (id, resolved) =>
       api('PUT', `/feedback/${enc(String(id))}/resolved`, { body: { resolved } }),

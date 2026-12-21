@@ -116,10 +116,17 @@ export function pgBackend(db: PGlite, user: TestUser) {
     getSharedSnapshot: async (token) =>
       (await rows<SharedSnapshotRow>('select * from get_workspace_share($1)', [token]))[0] ?? null,
     addShareFeedback: (token, f) =>
-      call('select add_share_feedback($1, $2, $3, $4, $5, $6)', [
+      call('select add_share_feedback($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)', [
         token, f.itemId, f.itemName, f.menuName, f.clientName, f.note,
+        f.targetKind ?? null, f.targetIds ?? null, f.targetLabels ?? null, f.context ?? null, f.imageKeys ?? null,
       ]),
-    listShareFeedback: (id) => rows<ShareFeedbackRow>('select * from list_share_feedback($1, $2)', [user.id, id]),
+    uploadShareFeedbackImage: async (token) => {
+      const key = (await rows<{ k: string }>(`select add_share_feedback_image($1, 'png') as k`, [token]))[0].k;
+      return { key, url: `https://assets.test/${key}` };
+    },
+    listShareFeedback: async (id) =>
+      (await rows<Omit<ShareFeedbackRow, 'image_urls'>>('select * from list_share_feedback($1, $2)', [user.id, id]))
+        .map((r) => ({ ...r, image_urls: r.image_keys.map((k) => `https://assets.test/${k}`) })),
     setShareFeedbackResolved: (id, resolved) =>
       call('select set_share_feedback_resolved($1, $2, $3)', [user.id, id, resolved]),
     getSignedUploadUrl: async () => ({}),

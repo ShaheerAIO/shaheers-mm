@@ -5,6 +5,8 @@ import { dropSession, getIdToken, readTokens, refreshTokens } from './auth';
 
 interface RequestOptions {
   body?: unknown;
+  /** Sent as-is with this Content-Type instead of a JSON body (file uploads). */
+  raw?: { data: Blob; type: string };
   /** For calls made from `pagehide`, which the browser would otherwise cancel. */
   keepalive?: boolean;
 }
@@ -23,11 +25,12 @@ export class ApiError extends Error {
 function send(method: string, path: string, opts: RequestOptions, token: string | null): Promise<Response> {
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
-  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (opts.raw) headers['Content-Type'] = opts.raw.type;
+  else if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
   return fetch(`/api${path}`, {
     method,
     headers,
-    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    body: opts.raw ? opts.raw.data : opts.body === undefined ? undefined : JSON.stringify(opts.body),
     keepalive: opts.keepalive,
   });
 }

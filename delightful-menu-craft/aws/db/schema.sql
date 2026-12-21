@@ -543,8 +543,9 @@ $$;
 -- Client preview links (frozen workspace snapshots + client feedback)
 -- =============================================================================
 -- A signed-in team member mints a link to a FROZEN COPY of a workspace. The
--- client who opens it is NOT signed in, so the API calls the two token-gated
--- functions (get_workspace_share, add_share_feedback) without a caller. They
+-- client who opens it is NOT signed in, so the API calls the token-gated
+-- functions (get_workspace_share, add_share_feedback, add_share_feedback_image,
+-- remove_share_feedback_image) without a caller. They
 -- check the token, revocation and the 10-day expiry here. Knowing a token gets
 -- you exactly one snapshot; there is no way to enumerate shares or read live
 -- workspace data. Every other share function requires a known caller.
@@ -587,6 +588,50 @@ create table if not exists public.share_feedback (
 );
 create index if not exists share_feedback_workspace_idx on public.share_feedback (workspace_id);
 create index if not exists share_feedback_share_idx     on public.share_feedback (share_id);
+
+-- What a note is about. Added after launch, so additive and re-runnable on a
+-- database that already has notes. A note targets one kind of thing and one or
+-- more ids of it (several = a bulk request); `general` has none. Labels and
+-- `context` (e.g. the item's category and menu, or the items using a modifier)
+-- are captured at submit time so a note stays readable after the menu changes.
+-- item_id / item_name stay filled for single-item notes, as before.
+alter table public.share_feedback
+  add column if not exists target_kind   text,
+  add column if not exists target_ids    bigint[] not null default '{}',
+  add column if not exists target_labels text[]   not null default '{}',
+  add column if not exists context       text,
+  add column if not exists image_keys    text[]   not null default '{}';
+update public.share_feedback
+   set target_kind   = case when item_id is null then 'general' else 'item' end,
+       target_ids    = case when item_id is null then '{}'::bigint[] else array[item_id] end,
+       target_labels = case when item_id is null then '{}'::text[] else array[coalesce(item_name, '')] end
+ where target_kind is null;
+alter table public.share_feedback alter column target_kind set default 'general';
+alter table public.share_feedback alter column target_kind set not null;
+do $$
+begin
+  if not exists (select 1 from pg_constraint
+                  where conrelid = 'public.share_feedback'::regclass
+                    and conname = 'share_feedback_target_kind_check') then
+    alter table public.share_feedback add constraint share_feedback_target_kind_check
+      check (target_kind in ('item', 'category', 'modifier', 'option', 'general'));
+  end if;
+end;
+$$;
+
+-- Images a client attached to notes. A row is written (by
+-- add_share_feedback_image) before the API stores the file, with a key this
+-- database generates under the share's own prefix, so: the client never picks
+-- a key, each share has a hard image cap, and add_share_feedback accepts only
+-- keys recorded here for the same share. Files live in S3 under
+-- ops-menu-manager/feedback/<share id>/; deleting a share removes these rows,
+-- not the files.
+create table if not exists public.share_feedback_images (
+  key        text primary key,
+  share_id   uuid not null references public.workspace_shares(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+create index if not exists share_feedback_images_share_idx on public.share_feedback_images (share_id);
 
 create or replace function public.app_require_user(p_caller uuid)
 returns void
@@ -692,13 +737,24 @@ $$;
 -- length-capped here, and each share accepts at most 500 notes, so an anonymous
 -- holder of a link can't flood the table. The share row is locked while
 -- counting so concurrent notes can't overshoot the cap.
+--
+-- Targets: p_target_kind / p_target_ids / p_target_labels (≤ 100 ids). When
+-- p_target_kind is null the note is derived from p_item_id as before (item or
+-- general), which keeps six-argument callers working. Images: up to 5 keys, each
+-- one add_share_feedback_image recorded for this same share.
+drop function if exists public.add_share_feedback(text, bigint, text, text, text, text);
 create or replace function public.add_share_feedback(
-  p_token       text,
-  p_item_id     bigint,
-  p_item_name   text,
-  p_menu_name   text,
-  p_client_name text,
-  p_note        text
+  p_token         text,
+  p_item_id       bigint,
+  p_item_name     text,
+  p_menu_name     text,
+  p_client_name   text,
+  p_note          text,
+  p_target_kind   text     default null,
+  p_target_ids    bigint[] default null,
+  p_target_labels text[]   default null,
+  p_context       text     default null,
+  p_image_keys    text[]   default null
 )
 returns void
 language plpgsql
@@ -706,9 +762,15 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_share  public.workspace_shares;
-  v_note   text := btrim(p_note);
-  v_client text := nullif(left(btrim(p_client_name), 100), '');
+  v_share     public.workspace_shares;
+  v_note      text := btrim(p_note);
+  v_client    text := nullif(left(btrim(p_client_name), 100), '');
+  v_kind      text := coalesce(p_target_kind, case when p_item_id is null then 'general' else 'item' end);
+  v_ids       bigint[] := coalesce(p_target_ids, case when p_item_id is null then '{}'::bigint[] else array[p_item_id] end);
+  v_labels    text[] := coalesce(p_target_labels, case when p_item_id is null then '{}'::text[] else array[coalesce(p_item_name, '')] end);
+  v_images    text[] := coalesce(p_image_keys, '{}');
+  v_item_id   bigint;
+  v_item_name text;
 begin
   select * into v_share
     from public.workspace_shares
@@ -727,28 +789,125 @@ begin
     raise exception 'note is too long (max 2000 characters)' using errcode = '22023';
   end if;
 
+  if v_kind not in ('item', 'category', 'modifier', 'option', 'general') then
+    raise exception 'unknown target kind' using errcode = '22023';
+  end if;
+  if array_position(v_ids, null) is not null or array_position(v_labels, null) is not null
+     or array_position(v_images, null) is not null then
+    raise exception 'targets and images cannot contain nulls' using errcode = '22023';
+  end if;
+  if v_kind = 'general' and cardinality(v_ids) > 0 then
+    raise exception 'general feedback has no targets' using errcode = '22023';
+  end if;
+  if v_kind <> 'general' and cardinality(v_ids) = 0 then
+    raise exception 'a target is required' using errcode = '22023';
+  end if;
+  if cardinality(v_ids) > 100 or cardinality(v_labels) > 100 then
+    raise exception 'too many targets (max 100)' using errcode = '22023';
+  end if;
+  v_labels := array(select left(l, 200) from unnest(v_labels) with ordinality u(l, n) order by n);
+  v_images := array(select k from unnest(v_images) with ordinality u(k, n) group by k order by min(n));
+  if cardinality(v_images) > 5 then
+    raise exception 'too many images (max 5)' using errcode = '22023';
+  end if;
+  if exists (select 1 from unnest(v_images) k
+              where not exists (select 1 from public.share_feedback_images i
+                                 where i.key = k and i.share_id = v_share.id)) then
+    raise exception 'unknown image' using errcode = '22023';
+  end if;
+
   if (select count(*) from public.share_feedback where share_id = v_share.id) >= 500 then
     raise exception 'feedback limit reached' using errcode = '22023';
   end if;
 
-  insert into public.share_feedback (share_id, workspace_id, item_id, item_name, menu_name, client_name, note)
+  if v_kind = 'item' and cardinality(v_ids) = 1 then
+    v_item_id := v_ids[1];
+    v_item_name := left(coalesce(p_item_name, v_labels[1]), 200);
+  end if;
+
+  insert into public.share_feedback (
+    share_id, workspace_id, item_id, item_name, menu_name, client_name, note,
+    target_kind, target_ids, target_labels, context, image_keys
+  )
   values (
     v_share.id,
     v_share.workspace_id,
-    p_item_id,
-    left(p_item_name, 200),
+    v_item_id,
+    v_item_name,
     left(p_menu_name, 200),
     v_client,
-    v_note
+    v_note,
+    v_kind,
+    v_ids,
+    v_labels,
+    nullif(left(btrim(p_context), 1000), ''),
+    v_images
   );
 end;
 $$;
 
--- Team: a workspace's feedback across all its shares, newest first.
+-- Client (no caller): record a new feedback image for a valid share and return
+-- the S3 key to store it under. The API calls this after checking the file's
+-- bytes and before uploading, so an unknown/expired token never reaches S3.
+-- The key is generated here — never by the client — and each share holds at
+-- most 50 images (share row locked while counting).
+create or replace function public.add_share_feedback_image(p_token text, p_ext text)
+returns text
+language plpgsql
+security definer
+set search_path = public, extensions, pg_temp
+as $$
+declare
+  v_share_id uuid;
+  v_key      text;
+begin
+  select id into v_share_id
+    from public.workspace_shares
+   where token = p_token
+     and revoked_at is null
+     and expires_at > now()
+     for update;
+  if not found then
+    raise exception 'link expired or invalid' using errcode = 'P0002';
+  end if;
+  if p_ext is null or p_ext not in ('jpg', 'png', 'webp') then
+    raise exception 'unsupported image type' using errcode = '22023';
+  end if;
+  if (select count(*) from public.share_feedback_images where share_id = v_share_id) >= 50 then
+    raise exception 'image limit reached' using errcode = '22023';
+  end if;
+
+  v_key := 'ops-menu-manager/feedback/' || v_share_id || '/' || encode(gen_random_bytes(16), 'hex') || '.' || p_ext;
+  insert into public.share_feedback_images (key, share_id) values (v_key, v_share_id);
+  return v_key;
+end;
+$$;
+
+-- API only, after the S3 upload failed: forget the image so it doesn't count
+-- against the cap. Keys already attached to a note are kept.
+create or replace function public.remove_share_feedback_image(p_token text, p_key text)
+returns void
+language sql
+security definer
+set search_path = public, pg_temp
+as $$
+  delete from public.share_feedback_images i
+   using public.workspace_shares s
+   where i.key = p_key
+     and i.share_id = s.id
+     and s.token = p_token
+     and not exists (select 1 from public.share_feedback f
+                      where f.share_id = s.id and p_key = any (f.image_keys));
+$$;
+
+-- Team: a workspace's feedback across all its shares, newest first. Dropped
+-- first because its result columns grew (create or replace can't change them).
+drop function if exists public.list_share_feedback(uuid, uuid);
 create or replace function public.list_share_feedback(p_caller uuid, p_workspace uuid)
 returns table (
   id bigint, share_id uuid, workspace_id uuid, item_id bigint, item_name text, menu_name text,
-  client_name text, note text, created_at timestamptz, resolved_at timestamptz
+  client_name text, note text, created_at timestamptz, resolved_at timestamptz,
+  target_kind text, target_ids bigint[], target_labels text[], context text, image_keys text[]
 )
 language plpgsql
 stable
@@ -760,7 +919,8 @@ begin
   perform public.app_require_user(p_caller);
   return query
     select f.id, f.share_id, f.workspace_id, f.item_id, f.item_name, f.menu_name,
-           f.client_name, f.note, f.created_at, f.resolved_at
+           f.client_name, f.note, f.created_at, f.resolved_at,
+           f.target_kind, f.target_ids, f.target_labels, f.context, f.image_keys
       from public.share_feedback f
      where f.workspace_id = p_workspace
      order by f.created_at desc;
@@ -826,7 +986,9 @@ grant execute on function
   public.list_workspace_shares(uuid, uuid),
   public.revoke_workspace_share(uuid, uuid),
   public.get_workspace_share(text),
-  public.add_share_feedback(text, bigint, text, text, text, text),
+  public.add_share_feedback(text, bigint, text, text, text, text, text, bigint[], text[], text, text[]),
+  public.add_share_feedback_image(text, text),
+  public.remove_share_feedback_image(text, text),
   public.list_share_feedback(uuid, uuid),
   public.set_share_feedback_resolved(uuid, bigint, boolean)
 to menu_api;

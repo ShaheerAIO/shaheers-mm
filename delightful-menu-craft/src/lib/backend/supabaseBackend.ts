@@ -17,7 +17,13 @@ const META_COLS = 'id, name, version, updated_at, updated_by, created_by, locked
 /** Share list columns — deliberately excludes the heavy `snapshot` blob. */
 const SHARE_COLS = 'id, token, workspace_id, workspace_name, created_at, expires_at, revoked_at';
 const FEEDBACK_COLS =
-  'id, share_id, workspace_id, item_id, item_name, menu_name, client_name, note, created_at, resolved_at';
+  'id, share_id, workspace_id, item_id, item_name, menu_name, client_name, note, created_at, resolved_at, ' +
+  'target_kind, target_ids, target_labels, context, image_keys';
+/** Storage bucket for client feedback images (see supabase/schema.sql). */
+const FEEDBACK_IMAGE_BUCKET = 'share-feedback';
+const feedbackImageUrl = (key: string) =>
+  supabase.storage.from(FEEDBACK_IMAGE_BUCKET).getPublicUrl(key).data.publicUrl;
+const FEEDBACK_IMAGE_EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 
 const CLEARED_LOCK = {
   locked_by: null,
@@ -275,8 +281,27 @@ export const supabaseBackend: Backend = {
       p_menu_name: f.menuName,
       p_client_name: f.clientName,
       p_note: f.note,
+      p_target_kind: f.targetKind ?? null,
+      p_target_ids: f.targetIds ?? null,
+      p_target_labels: f.targetLabels ?? null,
+      p_context: f.context ?? null,
+      p_image_keys: f.imageKeys ?? null,
     });
     if (error) throw new Error(error.message);
+  },
+
+  // The path comes from the database (checked token, per-link cap); the bucket's
+  // insert policy accepts only such a path, and only once.
+  async uploadShareFeedbackImage(token, file, contentType) {
+    const ext = FEEDBACK_IMAGE_EXT[contentType];
+    if (!ext) throw new Error('Only JPEG, PNG or WebP images are allowed.');
+    const { data: key, error } = await supabase.rpc('add_share_feedback_image', { p_token: token, p_ext: ext });
+    if (error) throw new Error(error.message);
+    const { error: uploadError } = await supabase.storage
+      .from(FEEDBACK_IMAGE_BUCKET)
+      .upload(key as string, file, { contentType, upsert: false });
+    if (uploadError) throw new Error(uploadError.message);
+    return { key: key as string, url: feedbackImageUrl(key as string) };
   },
 
   async listShareFeedback(workspaceId) {
@@ -286,7 +311,10 @@ export const supabaseBackend: Backend = {
       .eq('workspace_id', workspaceId)
       .order('created_at', { ascending: false });
     if (error) throw new Error(error.message);
-    return (data ?? []) as ShareFeedbackRow[];
+    return ((data ?? []) as unknown as Omit<ShareFeedbackRow, 'image_urls'>[]).map((r) => ({
+      ...r,
+      image_urls: r.image_keys.map(feedbackImageUrl),
+    }));
   },
 
   async setShareFeedbackResolved(id, resolved) {

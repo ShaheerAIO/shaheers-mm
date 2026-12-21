@@ -269,6 +269,37 @@ describe('client preview links (no sign-in)', () => {
     expect(calls('GET', '/api/config')).toHaveLength(0);
   });
 
+  it('uploads a feedback image as the raw body and sends targets and image keys', async () => {
+    signIn();
+    const uploaded = { key: 'ops-menu-manager/feedback/s/abc.png', url: 'https://cdn/x.png' };
+    on('POST', '/api/share/tok/images', () => json(uploaded, 201));
+    on('POST', '/api/share/tok/feedback', () => new Response(null, { status: 204 }));
+    const backend = await load();
+    const file = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])]);
+
+    expect(await backend.uploadShareFeedbackImage('tok', file, 'image/png')).toEqual(uploaded);
+    const [[, up]] = calls('POST', '/api/share/tok/images');
+    expect(up.body).toBe(file);
+    expect((up.headers as Record<string, string>)['Content-Type']).toBe('image/png');
+
+    const note = {
+      itemId: null,
+      itemName: null,
+      menuName: 'Lunch',
+      clientName: null,
+      note: 'Raise $1',
+      targetKind: 'item' as const,
+      targetIds: [1, 2],
+      targetLabels: ['A', 'B'],
+      context: 'A: Burgers',
+      imageKeys: [uploaded.key],
+    };
+    await backend.addShareFeedback('tok', note);
+    const [[, post]] = calls('POST', '/api/share/tok/feedback');
+    expect(JSON.parse(String(post.body))).toEqual(note);
+    for (const [, init] of fetchMock.mock.calls) expect(authHeader(init)).toBeUndefined();
+  });
+
   it('returns null for an unknown, revoked or expired token', async () => {
     on('GET', '/api/share/gone', () => json({ error: 'Not found' }, 404));
     const backend = await load();

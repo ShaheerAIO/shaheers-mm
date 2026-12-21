@@ -63,10 +63,14 @@ export interface SharedSnapshotRow {
   expires_at: string;
 }
 
+/** What a feedback note is about. `general` has no target ids. */
+export type FeedbackTargetKind = 'item' | 'category' | 'modifier' | 'option' | 'general';
+
 export interface ShareFeedbackRow {
   id: number;
   share_id: string;
   workspace_id: string;
+  /** Set for single-item notes only (bulk notes use target_ids). */
   item_id: number | null;
   item_name: string | null;
   menu_name: string | null;
@@ -74,15 +78,36 @@ export interface ShareFeedbackRow {
   note: string;
   created_at: string;
   resolved_at: string | null;
+  target_kind: FeedbackTargetKind;
+  target_ids: number[];
+  /** Names at submit time, same order as target_ids. */
+  target_labels: string[];
+  /** Where the target sat at submit time (category, menu, items using it). */
+  context: string | null;
+  image_keys: string[];
+  /** Public URLs for image_keys, built by the backend. */
+  image_urls: string[];
 }
 
 export interface NewShareFeedback {
-  /** null = general feedback, not about one item. */
+  /** The item for single-item notes; null otherwise. */
   itemId: number | null;
   itemName: string | null;
   menuName: string | null;
   clientName: string | null;
   note: string;
+  /** Omitted: derived from itemId (item or general), as before. */
+  targetKind?: FeedbackTargetKind;
+  targetIds?: number[];
+  targetLabels?: string[];
+  context?: string | null;
+  /** Keys from uploadShareFeedbackImage on the same link; at most 5. */
+  imageKeys?: string[];
+}
+
+export interface UploadedFeedbackImage {
+  key: string;
+  url: string;
 }
 
 export interface SignedUploadRequest {
@@ -94,7 +119,8 @@ export interface SignedUploadRequest {
 /**
  * Everything the app needs from a server. Methods act as the signed-in user —
  * the server derives the caller from the session, never from an argument —
- * except getSharedSnapshot and addShareFeedback, which work signed out. All
+ * except getSharedSnapshot, addShareFeedback and uploadShareFeedbackImage,
+ * which work signed out. All
  * throw an Error with a user-readable message on failure. Each data method
  * maps to one function in aws/db/schema.sql.
  */
@@ -149,6 +175,11 @@ export interface Backend {
   getSharedSnapshot(token: string): Promise<SharedSnapshotRow | null>;
   /** No sign-in needed. The server trims and length-caps the input. */
   addShareFeedback(token: string, feedback: NewShareFeedback): Promise<void>;
+  /**
+   * No sign-in needed. Stores one JPEG/PNG/WebP (≤ 5 MB) for a later note on
+   * the same link; the server picks the key and caps images per link.
+   */
+  uploadShareFeedbackImage(token: string, file: Blob, contentType: string): Promise<UploadedFeedbackImage>;
   /** Feedback across all of the workspace's links, newest first. */
   listShareFeedback(workspaceId: string): Promise<ShareFeedbackRow[]>;
   /** Records the caller as the resolver; `false` reopens the note. */

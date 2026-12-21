@@ -92,13 +92,28 @@ select s.id, s.token, s.workspace_id, s.workspace_name, s.snapshot, s.schema_ver
   from supabase_export.workspace_shares s
   left join user_map cb on cb.old_id = s.created_by;
 
+-- Feedback images: Supabase Storage keeps them at <share id>/<random>.<ext> in
+-- bucket share-feedback; here they live in S3 under ops-menu-manager/feedback/
+-- with the same relative path, so keys only gain the prefix. The files
+-- themselves are copied separately (aws/README.md, cutover runbook).
+insert into public.share_feedback_images (key, share_id, created_at)
+select 'ops-menu-manager/feedback/' || i.key, i.share_id, i.created_at
+  from supabase_export.share_feedback_images i;
+
 insert into public.share_feedback (
   id, share_id, workspace_id, item_id, item_name, menu_name, client_name, note,
-  created_at, resolved_at, resolved_by
+  created_at, resolved_at, resolved_by,
+  target_kind, target_ids, target_labels, context, image_keys
 )
 overriding system value
 select f.id, f.share_id, f.workspace_id, f.item_id, f.item_name, f.menu_name, f.client_name, f.note,
-       f.created_at, f.resolved_at, rb.new_id
+       f.created_at, f.resolved_at, rb.new_id,
+       coalesce(f.target_kind, case when f.item_id is null then 'general' else 'item' end),
+       coalesce(f.target_ids, case when f.item_id is null then '{}'::bigint[] else array[f.item_id] end),
+       coalesce(f.target_labels, case when f.item_id is null then '{}'::text[] else array[coalesce(f.item_name, '')] end),
+       f.context,
+       array(select 'ops-menu-manager/feedback/' || k
+               from unnest(coalesce(f.image_keys, '{}'::text[])) with ordinality u(k, n) order by n)
   from supabase_export.share_feedback f
   left join user_map rb on rb.old_id = f.resolved_by;
 

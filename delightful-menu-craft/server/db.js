@@ -8,6 +8,9 @@ const { Pool, types } = require('pg');
 
 // bigint (version, item_id, feedback ids) as JSON numbers, not strings.
 types.setTypeParser(20, (v) => Number(v));
+// bigint[] (feedback target ids) likewise.
+const parseBigintArray = types.getTypeParser(1016);
+types.setTypeParser(1016, (v) => parseBigintArray(v).map((x) => (x === null ? null : Number(x))));
 
 function dbConfig(env = process.env) {
   // Without DATABASE_URL, pg reads PGHOST / PGUSER / PGPASSWORD / PGDATABASE itself.

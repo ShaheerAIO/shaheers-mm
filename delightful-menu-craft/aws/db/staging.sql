@@ -64,5 +64,16 @@ create table supabase_export.share_feedback (
   note         text,
   created_at   timestamptz,
   resolved_at  timestamptz,
-  resolved_by  uuid
+  resolved_by  uuid,
+  target_kind   text,
+  target_ids    bigint[],
+  target_labels text[],
+  context       text,
+  image_keys    text[]
+);
+
+create table supabase_export.share_feedback_images (
+  key        text primary key,   -- Supabase Storage path: <share id>/<random>.<ext>
+  share_id   uuid,
+  created_at timestamptz
 );

@@ -199,6 +199,8 @@ describe.skipIf(!OWNER_URL)('client ↔ server integration (real Postgres)', () 
     expect(fb[0].item_id).toBe(42);
     expect(fb[0].note).toBe('looks good');
     expect(fb[0].resolved_at).toBeNull();
+    expect(fb[0].target_kind).toBe('item');
+    expect(fb[0].image_urls).toEqual([]);
     await alice.setShareFeedbackResolved(fb[0].id, true);
     expect((await alice.listShareFeedback(ws.id))[0].resolved_at).not.toBeNull();
 

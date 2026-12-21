@@ -1,4 +1,5 @@
-import { backend, type ShareFeedbackRow, type ShareRow } from '@/lib/backend';
+import { backend, type FeedbackTargetKind, type ShareFeedbackRow, type ShareRow } from '@/lib/backend';
+import { checkFeedbackImage } from '@/lib/feedbackImages';
 
 // Client preview links. The team (signed in) mints a frozen snapshot of a
 // workspace; an unauthenticated client opens it by token and leaves feedback.
@@ -27,6 +28,12 @@ export interface ShareFeedback {
   note: string;
   createdAt: string;
   resolvedAt: string | null;
+  targetKind: FeedbackTargetKind;
+  targetIds: number[];
+  targetLabels: string[];
+  /** Where the target sat when the note was left. */
+  context: string | null;
+  imageUrls: string[];
 }
 
 export interface SharedSnapshot {
@@ -57,6 +64,11 @@ const toFeedback = (r: ShareFeedbackRow): ShareFeedback => ({
   note: r.note,
   createdAt: r.created_at,
   resolvedAt: r.resolved_at,
+  targetKind: r.target_kind,
+  targetIds: r.target_ids,
+  targetLabels: r.target_labels,
+  context: r.context,
+  imageUrls: r.image_urls,
 });
 
 export function shareUrl(token: string): string {
@@ -88,18 +100,43 @@ export async function getSharedSnapshot(token: string): Promise<SharedSnapshot |
   };
 }
 
-/** Public (anon) write. Server trims/caps input; itemId null = general feedback. */
+/**
+ * Public (anon) write. Server trims/caps input. A single-item note also fills
+ * itemId/itemName, which older readers of the feedback list rely on.
+ */
 export async function addFeedback(
   token: string,
-  f: { itemId: number | null; itemName?: string; menuName?: string; clientName?: string; note: string },
+  f: {
+    kind: FeedbackTargetKind;
+    ids: number[];
+    labels: string[];
+    context: string | null;
+    menuName?: string;
+    clientName?: string;
+    note: string;
+    imageKeys?: string[];
+  },
 ): Promise<void> {
+  const singleItem = f.kind === 'item' && f.ids.length === 1;
   await backend.addShareFeedback(token, {
-    itemId: f.itemId,
-    itemName: f.itemName ?? null,
+    itemId: singleItem ? f.ids[0] : null,
+    itemName: singleItem ? (f.labels[0] ?? null) : null,
     menuName: f.menuName ?? null,
     clientName: f.clientName ?? null,
     note: f.note,
+    targetKind: f.kind,
+    targetIds: f.ids,
+    targetLabels: f.labels,
+    context: f.context,
+    imageKeys: f.imageKeys ?? [],
   });
+}
+
+/** Public (anon) upload of one image for a note on this link; returns its key. */
+export async function uploadFeedbackImage(token: string, file: File): Promise<string> {
+  const checked = await checkFeedbackImage(file);
+  if ('error' in checked) throw new Error(checked.error);
+  return (await backend.uploadShareFeedbackImage(token, file, checked.type)).key;
 }
 
 export async function listFeedback(workspaceId: string): Promise<ShareFeedback[]> {

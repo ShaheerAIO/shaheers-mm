@@ -131,6 +131,14 @@ the `anon` role can't access either table. Clients can only fetch one snapshot b
 its token and add notes, both through the token-checked RPCs. Each link accepts
 up to 500 notes.
 
+Notes can be about an item, several items at once, a category, a modifier or a
+modifier option, and can carry up to 5 images. Re-running `schema.sql` also
+creates the public Storage bucket `share-feedback` (5 MB per file, JPEG/PNG/WebP
+only) with one insert policy: a client may upload only to a path that
+`add_share_feedback_image` handed out for a still-valid link (at most 50 per
+link). Nobody can list, overwrite or delete through the API; files are read by
+their unguessable public URL.
+
 
 
 ## Undeploying the retired functions

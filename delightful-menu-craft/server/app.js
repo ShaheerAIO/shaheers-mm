@@ -9,6 +9,7 @@
 const path = require('path');
 const express = require('express');
 const { SQLSTATE_STATUS } = require('./db');
+const { sniffImage } = require('./uploads');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHARE_TOKEN = /^[A-Za-z0-9_-]{43}$/;      // 32 random bytes, base64url, no padding
@@ -50,17 +51,23 @@ function rateLimit(limit, windowMs = 60 * 1000) {
 
 const isInt = (v) => Number.isSafeInteger(v);
 const strOrNull = (v) => v === null || v === undefined || typeof v === 'string';
+// Optional array whose elements all pass `ok`, with at most `max` of them.
+const arrOrNull = (v, ok, max) => v === null || v === undefined || (Array.isArray(v) && v.length <= max && v.every(ok));
+const isStr = (v) => typeof v === 'string';
+
+const MAX_FEEDBACK_IMAGE_BYTES = 5 * 1024 * 1024;
 
 /**
  * @param {object} o
  * @param {import('pg').Pool} o.pool
  * @param {ReturnType<import('./auth').createAuth>} o.auth
- * @param {{ handle: Function }} o.uploads
+ * @param {ReturnType<import('./uploads').createUploadSigner>} o.uploads
  * @param {string} o.distDir   built SPA (vite build output)
  * @param {object} [o.env]
- * @param {{ get: number, post: number }} [o.shareRateLimits]  per IP per minute
+ * @param {{ get?: number, post?: number, image?: number }} [o.shareRateLimits]  per IP per minute
  */
-function createApp({ pool, auth, uploads, distDir, env = process.env, shareRateLimits = { get: 60, post: 20 } }) {
+function createApp({ pool, auth, uploads, distDir, env = process.env, shareRateLimits = {} }) {
+  const limits = { get: 60, post: 20, image: 10, ...shareRateLimits };
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);          // one hop: the ALB
@@ -98,8 +105,9 @@ function createApp({ pool, auth, uploads, distDir, env = process.env, shareRateL
   }));
 
   // ── Client preview links: public, no sign-in, the token is the credential ──
-  const shareGetLimit = rateLimit(shareRateLimits.get);
-  const sharePostLimit = rateLimit(shareRateLimits.post);
+  const shareGetLimit = rateLimit(limits.get);
+  const sharePostLimit = rateLimit(limits.post);
+  const shareImageLimit = rateLimit(limits.image);
   const shareToken = (req, res, next) => (SHARE_TOKEN.test(req.params.token)
     ? next()
     : res.status(404).json({ error: 'This link has expired or is invalid.' }));
@@ -113,16 +121,50 @@ function createApp({ pool, auth, uploads, distDir, env = process.env, shareRateL
     res.json(row);
   });
 
-  app.post('/api/share/:token/feedback', sharePostLimit, shareToken, small, async (req, res) => {
-    const { itemId = null, itemName = null, menuName = null, clientName = null, note } = req.body || {};
+  // Up to 100 target labels of 200 characters: more than `small` allows.
+  const feedbackBody = express.json({ limit: '64kb' });
+
+  app.post('/api/share/:token/feedback', sharePostLimit, shareToken, feedbackBody, async (req, res) => {
+    const {
+      itemId = null, itemName = null, menuName = null, clientName = null, note,
+      targetKind = null, targetIds = null, targetLabels = null, context = null, imageKeys = null,
+    } = req.body || {};
     if (!(itemId === null || isInt(itemId))) return badRequest(res, 'itemId must be an integer or null');
-    if (![itemName, menuName, clientName].every(strOrNull)) {
-      return badRequest(res, 'itemName, menuName and clientName must be strings or null');
+    if (![itemName, menuName, clientName, targetKind, context].every(strOrNull)) {
+      return badRequest(res, 'itemName, menuName, clientName, targetKind and context must be strings or null');
     }
+    if (!arrOrNull(targetIds, isInt, 100)) return badRequest(res, 'targetIds must be at most 100 integers');
+    if (!arrOrNull(targetLabels, isStr, 100)) return badRequest(res, 'targetLabels must be at most 100 strings');
+    if (!arrOrNull(imageKeys, isStr, 5)) return badRequest(res, 'imageKeys must be at most 5 strings');
     if (typeof note !== 'string') return badRequest(res, 'note is required');
-    await pool.query('select public.add_share_feedback($1, $2, $3, $4, $5, $6)',
-      [req.params.token, itemId, itemName, menuName, clientName, note]);
+    // Kind, target and image rules (including "each image belongs to this share") are in SQL.
+    await pool.query(
+      'select public.add_share_feedback($1, $2, $3, $4, $5, $6, $7, $8::bigint[], $9::text[], $10, $11::text[])',
+      [req.params.token, itemId, itemName, menuName, clientName, note,
+        targetKind, targetIds, targetLabels, context, imageKeys]);
     res.status(204).end();
+  });
+
+  // A client's image for a note: the raw file as the body. Only JPEG, PNG and
+  // WebP, proven by the bytes; the key comes from add_share_feedback_image,
+  // which also checks the token and the per-share cap before anything reaches S3.
+  const imageBody = express.raw({ type: () => true, limit: MAX_FEEDBACK_IMAGE_BYTES });
+  app.post('/api/share/:token/images', shareImageLimit, shareToken, imageBody, async (req, res) => {
+    const image = sniffImage(req.body);
+    if (!image) return badRequest(res, 'Only JPEG, PNG or WebP images are allowed.');
+    if (!uploads.canStore) {
+      console.error(`share images: uploads are not configured (${uploads.missing.join(', ')})`);
+      return res.status(500).json({ error: 'Image uploads are not available.' });
+    }
+    const [{ key }] = await rows('select public.add_share_feedback_image($1, $2) as key', [req.params.token, image.ext]);
+    try {
+      await uploads.putFeedbackImage(key, req.body, image.type);
+    } catch (e) {
+      console.error('share images: S3 upload failed:', e instanceof Error ? e.message : 'Unknown error');
+      await pool.query('select public.remove_share_feedback_image($1, $2)', [req.params.token, key]).catch(() => {});
+      return res.status(500).json({ error: 'Could not store the image. Please try again.' });
+    }
+    res.status(201).json({ key, url: uploads.publicUrl(key) });
   });
 
   // ── Everything else under /api needs a verified Entra identity ────────────
@@ -252,7 +294,8 @@ function createApp({ pool, auth, uploads, distDir, env = process.env, shareRateL
   });
 
   api.get('/workspaces/:id/feedback', uuidParams('id'), async (req, res) => {
-    res.json(await rows('select * from public.list_share_feedback($1, $2)', [req.user.id, req.params.id]));
+    const list = await rows('select * from public.list_share_feedback($1, $2)', [req.user.id, req.params.id]);
+    res.json(list.map((f) => ({ ...f, image_urls: f.image_keys.map((k) => uploads.publicUrl(k)).filter(Boolean) })));
   });
 
   api.put('/feedback/:id/resolved', small, async (req, res) => {
