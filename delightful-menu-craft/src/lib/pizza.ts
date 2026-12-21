@@ -1,71 +1,82 @@
 /**
- * Pizza (half & half) topping selection, as the AIO platform implements it.
+ * Pizza (half & half) topping selection, as the Android kiosk implements it.
  *
- * Sources (read-only, outside this repo):
- * - android-pos `commons/.../datamodels/menu/modifiers/Modifier.kt:63` — `pizzaSelection`
- *   is marked "not in pos": the Android POS has no side picker. On the POS, halves are
- *   built from nested modifiers (TOPPINGS → WHOLE / H&H → LEFT / RIGHT → toppings), so the
- *   POS preview renders pizza modifiers as ordinary option tiles and never uses this module.
- * - Kiosk (android-pos history, `kiosk/.../adapters/modifier/ModifiersAdapter.kt` before
- *   1cb070f4d1) and online ordering (zeus `FormControlLabelPizzaComponent.tsx`): every topping
- *   is put on exactly one side — left, whole or right. Tapping the topping's current side
- *   removes it; tapping another side moves it. Each topping counts once toward the group's
- *   max, whatever its side.
- * - zeus `MenuFileValidation.ts`: `pizzaSelection` must be FALSE on nested modifiers, so only
- *   a top-level modifier group is a pizza group.
- * - Price: a topping costs its option price on a half or on the whole. The platform doubles
- *   whole toppings only when the group has `isWholeDynamicPricingEnabled`
- *   (zeus `half-and-half-pizza.helper.ts`), a field this app does not model.
+ * Source: android-kiosk (branch `internal`), module `kiosk/` — paths below are relative to
+ * `kiosk/src/main/java/aio/app/kiosk/`.
+ * - `adapters/modifier/ModifiersAdapter.kt:103-108` — only the item's own modifier group can be a
+ *   pizza group (`parentModifierGroup.pizzaSelection`). Without nested modifiers each option is a
+ *   topping row; with nested modifiers (`addNested`) each nested modifier is a row whose options
+ *   are picked after a side.
+ * - `:358-378`, `:658-708` — a topping row starts as one whole-pizza icon; tapping it reveals the
+ *   Left / Whole / Right icons; tapping a side puts the topping on that side. Tapping any side of a
+ *   topping that is already on the pizza does nothing (`selectedModifiers.contains → return`): the
+ *   guest taps "Remove" (`:382`, `:603`) and picks again.
+ * - `:355`, `:366`, `:380` — the group stops taking toppings once it holds max(minSelector, 1)
+ *   of them (`isAdded = size >= (minSelector ?: 1)`), and `:678` never past maxSelector. Each
+ *   topping counts once, whatever its side. Nested rows use the same gate (`:398`, `:467`).
+ * - `viewmodels/CartViewModel.kt:290` — a default-selected topping starts on the whole pizza.
+ * - Price: `utils/Constants.kt:366` (calculateModifierPrice) and `ui/main/ModifierViewActivity.kt:967`
+ *   add each topping's option price whatever its side — there is no half price.
+ * - Cart text: `utils/Extensions.kt:611-631` shows the side, as "(left)", only for options of a
+ *   nested pizza group; options of a flat pizza group show no side.
+ *
+ * The POS preview does not use this module: the Android POS has no side picker.
  */
 
-export type PizzaSide = 'left' | 'whole' | 'right';
+/** The kiosk's side values (`enums/PizzaSideEnum.kt`). */
+export type PizzaSide = 'left' | 'full' | 'right';
 
-/** Display order of the side buttons, matching online ordering (left, whole, right). */
-export const PIZZA_SIDES: readonly PizzaSide[] = ['left', 'whole', 'right'];
+/** Display order of the side icons (`res/layout/layout_pizza_selection.xml`). */
+export const PIZZA_SIDES: readonly PizzaSide[] = ['left', 'full', 'right'];
 
 export const PIZZA_SIDE_LABELS: Record<PizzaSide, string> = {
-  left: 'Left',
-  whole: 'Whole',
-  right: 'Right',
+  left: 'Left half',
+  full: 'Whole pizza',
+  right: 'Right half',
 };
 
-/** optionId -> the side that topping is on, for one pizza modifier group. */
+/** optionId -> the side that topping is on, for one modifier (the group, or one nested modifier). */
 export type PizzaSideMap = Record<number, PizzaSide>;
 
-/** modifierId -> that group's topping sides. */
+/** modifierId -> that modifier's topping sides. */
 export type PizzaSelections = Record<number, PizzaSideMap>;
 
-/** A modifier is a pizza group only at the top level (pizzaSelection is invalid on nested ones). */
+/** Only the item's own modifier group can be a pizza group. */
 export function isPizzaGroup(mod: { pizzaSelection: boolean }, isRoot: boolean): boolean {
   return isRoot && mod.pizzaSelection === true;
 }
 
-/** How many toppings the group allows; each topping counts once regardless of side. */
-export function pizzaToppingLimit(mod: { maxSelector: number; noMaxSelection: boolean }): number {
-  return mod.noMaxSelection || mod.maxSelector <= 0 ? Number.POSITIVE_INFINITY : mod.maxSelector;
+/**
+ * How many toppings the group takes before the kiosk stops accepting more: max(minSelector, 1),
+ * never above maxSelector (no max / 0 = no cap from maxSelector).
+ */
+export function pizzaToppingLimit(mod: { minSelector: number; maxSelector: number; noMaxSelection: boolean }): number {
+  const lock = Math.max(mod.minSelector, 1);
+  const max = mod.noMaxSelection || mod.maxSelector <= 0 ? Number.POSITIVE_INFINITY : mod.maxSelector;
+  return Math.min(lock, max);
 }
 
 /**
- * Tap a side button on one topping:
- * - on the topping's current side → the topping is removed;
- * - on another side → the topping moves there (does not count against the limit again);
- * - on an unselected topping → it is added on that side, unless the group is at its limit.
+ * Tap a side icon on a flat pizza group's topping: an unselected topping goes on that side
+ * unless the group is full; a topping already on the pizza is left as it is.
  */
-export function tapPizzaSide(
+export function pickPizzaSide(
   sides: PizzaSideMap,
   optionId: number,
   side: PizzaSide,
   limit: number,
 ): PizzaSideMap {
-  const current = sides[optionId];
-  if (current === side) {
-    const next = { ...sides };
-    delete next[optionId];
-    return next;
-  }
-  if (current !== undefined) return { ...sides, [optionId]: side };
+  if (sides[optionId] !== undefined) return sides;
   if (Object.keys(sides).length >= limit) return sides;
   return { ...sides, [optionId]: side };
+}
+
+/** "Remove" on a topping row. */
+export function removePizzaTopping(sides: PizzaSideMap, optionId: number): PizzaSideMap {
+  if (sides[optionId] === undefined) return sides;
+  const next = { ...sides };
+  delete next[optionId];
+  return next;
 }
 
 /** Selected option ids for a group, in the group's option order (feeds pricing and validation). */
@@ -73,14 +84,14 @@ export function pizzaSelectedIds(sides: PizzaSideMap, optionOrder: number[]): nu
   return optionOrder.filter((id) => sides[id] !== undefined);
 }
 
-/** Seed sides from already-selected options (defaults or a saved line): unknown sides start whole. */
+/** Seed sides from already-selected options (defaults or a saved line): unknown sides start on the whole pizza. */
 export function seedPizzaSides(selectedIds: number[], saved?: PizzaSideMap): PizzaSideMap {
   const sides: PizzaSideMap = {};
-  for (const id of selectedIds) sides[id] = saved?.[id] ?? 'whole';
+  for (const id of selectedIds) sides[id] = saved?.[id] ?? 'full';
   return sides;
 }
 
-/** Ticket / cart label for a topping, e.g. "Pepperoni (Left)". */
+/** Cart text for a nested pizza group's option, e.g. "Pepperoni (left)". */
 export function pizzaToppingLabel(name: string, side: PizzaSide | undefined): string {
-  return side ? `${name} (${PIZZA_SIDE_LABELS[side]})` : name;
+  return side ? `${name} (${side})` : name;
 }

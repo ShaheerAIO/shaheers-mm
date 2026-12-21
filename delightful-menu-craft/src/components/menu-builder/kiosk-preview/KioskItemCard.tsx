@@ -1,60 +1,72 @@
-import { useState } from 'react';
-import { cn } from '@/lib/utils';
-import { UtensilsCrossed } from 'lucide-react';
 import type { Item } from '@/types/menu';
 import { ItemNoteBadge } from '@/contexts/ShareFeedbackContext';
+import { K, dp, kioskMoney } from './kioskTheme';
+import { KImage } from './kioskUi';
 
 interface KioskItemCardProps {
   item: Item;
+  /** Sized items at $0 show no price (MenuItemAdapter.kt:85). */
+  hidePrice: boolean;
   onClick: () => void;
 }
 
-/** Image-forward kiosk item tile: square image, name, price. Light theme. */
-export function KioskItemCard({ item, onClick }: KioskItemCardProps) {
-  const [imgError, setImgError] = useState(false);
+/**
+ * Kiosk item tile (`res/layout/food_item.xml`, `adapters/menu/MenuItemAdapter.kt`): a square
+ * card (height = width) on the screen colour, image filling the top, 12sp medium name in two
+ * centred lines, 12sp coral price. Out of stock covers the tile with "Out of stock" and makes
+ * it untappable.
+ */
+export function KioskItemCard({ item, hidePrice, onClick }: KioskItemCardProps) {
   const isUnavailable = item.stockStatus !== 'inStock';
-  const showImage = item.kioskItemImage && !imgError;
 
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={isUnavailable}
-      className={cn(
-        'group relative flex flex-col overflow-hidden rounded-2xl bg-white text-left shadow-sm ring-1 ring-black/5 transition-shadow',
-        isUnavailable ? 'cursor-not-allowed opacity-50' : 'hover:shadow-md',
-      )}
-    >
-      <div className="relative aspect-square w-full overflow-hidden bg-[#F1F1F1]">
-        {showImage ? (
-          <img
-            src={item.kioskItemImage}
-            alt={item.itemName}
-            className="h-full w-full object-cover"
-            onError={() => setImgError(true)}
-          />
-        ) : (
-          <div className="flex h-full w-full items-center justify-center text-[#C9C9C9]">
-            <UtensilsCrossed className="h-10 w-10" />
-          </div>
+    <div className="relative" style={{ margin: `${dp(10)} ${dp(5)}` }}>
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={isUnavailable}
+        className="relative flex aspect-square w-full flex-col overflow-hidden text-left disabled:cursor-not-allowed"
+        style={{
+          background: K.screen,
+          borderRadius: dp(8),
+          padding: `${dp(8)} 0`,
+          boxShadow: `0 ${dp(1)} ${dp(3)} rgba(0,0,0,0.14)`,
+        }}
+      >
+        <KImage
+          src={item.kioskItemImage}
+          alt={item.itemName}
+          fit="contain"
+          style={{ margin: `${dp(6)} ${dp(6)} ${dp(3)}`, minHeight: 0, flex: 1, width: `calc(100% - ${dp(12)})` }}
+        />
+        <span
+          className="line-clamp-2 text-center"
+          style={{
+            margin: `${dp(5)} ${dp(20)} ${dp(3)}`,
+            fontSize: dp(12),
+            fontWeight: 500,
+            lineHeight: 1.25,
+            minHeight: '2.5em',
+            color: K.black,
+          }}
+        >
+          {item.itemName}
+        </span>
+        {!hidePrice && (
+          <span className="text-center" style={{ margin: `0 ${dp(20)} ${dp(3)}`, fontSize: dp(12), color: K.primary }}>
+            ${kioskMoney(item.itemPrice)}
+          </span>
         )}
         {isUnavailable && (
-          <div className="absolute inset-0 flex items-center justify-center bg-black/55">
-            <span className="rounded-full bg-white/90 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-[#242528]">
-              Sold out
-            </span>
-          </div>
+          <span
+            className="absolute inset-0 flex items-center justify-center text-center"
+            style={{ background: K.outOfStock, color: K.white, fontSize: dp(22), fontWeight: 500 }}
+          >
+            Out of stock
+          </span>
         )}
-      </div>
-      <div className="flex flex-1 flex-col gap-1 px-3 py-2.5">
-        <span className="line-clamp-2 text-sm font-medium leading-snug text-[#242528]">
-          {item.posDisplayName || item.itemName}
-        </span>
-        <span className="mt-auto text-sm font-semibold tabular-nums text-[#ED7C69]">
-          ${item.itemPrice.toFixed(2)}
-        </span>
-      </div>
+      </button>
       <ItemNoteBadge item={item} />
-    </button>
+    </div>
   );
 }

@@ -1,18 +1,19 @@
 import { useMemo, useRef, useState, useEffect, useCallback } from 'react';
 import { useMenuStore } from '@/store/menuStore';
-import { cn } from '@/lib/utils';
-import { RotateCcw, ShoppingCart, UtensilsCrossed } from 'lucide-react';
 import type { Category, Item } from '@/types/menu';
 import { isVisibleOnChannel, isAvailableOnChannelAt } from '@/lib/visibility';
 import { collectCategorySubtreeIds } from '@/lib/categoryTree';
 import { CategoryNoteBadge } from '@/contexts/ShareFeedbackContext';
+import { K, dp, footerButton, kioskMoney } from './kioskTheme';
+import { KButton, KFooter, KImage } from './kioskUi';
 import { KioskItemCard } from './KioskItemCard';
 
 interface KioskMenuScreenProps {
   onSelectItem: (item: Item) => void;
-  cartCount: number;
+  cartLineCount: number;
   subtotal: number;
   onViewCart: () => void;
+  onCheckout: () => void;
   onStartNewOrder: () => void;
 }
 
@@ -25,27 +26,27 @@ interface Section {
 }
 
 /**
- * Kiosk landing: a sticky category tab bar over one continuously-scrolling list.
- * The whole menu is a single vertical scroll — each category is a labeled
- * section stacked in order. Tapping a tab smooth-scrolls to that section, and
- * the active tab tracks the section currently at the top of the scroll area
- * (scrollspy). Mirrors the real kiosk's browse behaviour.
+ * Kiosk menu (android-kiosk `res/layout/activity_menu_items.xml`): marketing banner (11% of the
+ * screen), grey header bar (7%) with Allergens/tags, Start new order and search, a horizontal
+ * category bar (12%) of image cards, then one scrolling 4-column grid with a header per category
+ * (`MenuItemsActivity.kt:1142`). Tapping a category scrolls the grid; scrolling moves the
+ * selected category. The footer (View cart / Checkout) shows only once the cart has a line
+ * (`MenuItemsActivity.kt:1351`).
  */
 export function KioskMenuScreen({
   onSelectItem,
-  cartCount,
+  cartLineCount,
   subtotal,
   onViewCart,
+  onCheckout,
   onStartNewOrder,
 }: KioskMenuScreenProps) {
-  const { menus, categories, items, categoryItems, selectedMenuId, setSelectedMenu } = useMenuStore();
+  const { categories, items, categoryItems, selectedMenuId, itemModifiers, modifiers } = useMenuStore();
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const sectionRefs = useRef<Record<number, HTMLElement | null>>({});
   const tabRefs = useRef<Record<number, HTMLButtonElement | null>>({});
   const [activeCategoryId, setActiveCategoryId] = useState<number | null>(null);
-
-  const sortedMenus = useMemo(() => [...menus].sort((a, b) => a.sortOrder - b.sortOrder), [menus]);
 
   // Root categories of the active menu, kiosk-visible, in sort order.
   const rootCategories = useMemo(() => {
@@ -91,7 +92,8 @@ export function KioskMenuScreen({
         return {
           categoryId: cat.id,
           category: cat,
-          name: cat.posDisplayName || cat.categoryName,
+          // The kiosk shows categoryName / itemName, not the POS display names.
+          name: cat.categoryName,
           image: cat.kioskImage || cat.image,
           items: list,
         };
@@ -99,8 +101,19 @@ export function KioskMenuScreen({
       .filter((s) => s.items.length > 0);
   }, [rootCategories, categories, categoryItems, items]);
 
-  // Scrollspy: the active tab is the last section whose top has passed the
-  // scroll container's top edge.
+  // Items whose price the kiosk hides: a size modifier and a $0 item price (MenuItemAdapter.kt:85).
+  const sizedItemIds = useMemo(() => {
+    const sizeModIds = new Set(modifiers.filter((m) => m.isSizeModifier).map((m) => m.id));
+    return new Set(itemModifiers.filter((im) => sizeModIds.has(im.modifierId)).map((im) => im.itemId));
+  }, [modifiers, itemModifiers]);
+
+  // "Allergens/tags" shows only when the menu's items carry any (MenuItemsActivity.kt:1069).
+  const hasTagsOrAllergens = useMemo(
+    () => sections.some((s) => s.items.some((i) => !!i.tagIds?.trim() || !!i.allergenIds?.trim())),
+    [sections],
+  );
+
+  // Scrollspy: the selected category is the last section whose top has passed the grid's top.
   const syncActive = useCallback(() => {
     const c = scrollRef.current;
     if (!c || sections.length === 0) return;
@@ -115,11 +128,10 @@ export function KioskMenuScreen({
 
   useEffect(() => {
     setActiveCategoryId(sections[0]?.categoryId ?? null);
-    // Reset scroll to top when the menu changes.
     scrollRef.current?.scrollTo({ top: 0 });
   }, [sections]);
 
-  // Keep the active tab scrolled into view within the tab bar.
+  // Keep the selected category in view within the bar.
   useEffect(() => {
     if (activeCategoryId != null) {
       tabRefs.current[activeCategoryId]?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
@@ -128,96 +140,135 @@ export function KioskMenuScreen({
 
   const scrollToSection = (categoryId: number) => {
     setActiveCategoryId(categoryId);
-    sectionRefs.current[categoryId]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const c = scrollRef.current;
+    const el = sectionRefs.current[categoryId];
+    if (c && el) c.scrollTo({ top: el.offsetTop, behavior: 'smooth' });
+  };
+
+  const headerButton = {
+    fontSize: dp(16),
+    padding: `${dp(10)} ${dp(16)}`,
   };
 
   return (
-    <div className="flex h-full flex-col bg-[#FAFAFA]">
-      {/* Header: title + start-new-order */}
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-black/5 bg-white px-4 py-3">
-        <h1 className="text-lg font-bold text-[#242528]">Menu</h1>
-        <button
-          type="button"
-          onClick={onStartNewOrder}
-          className="flex items-center gap-2 rounded-full border border-[#ED7C69] px-4 py-2 text-sm font-semibold text-[#ED7C69] transition-colors hover:bg-[#ED7C69]/5"
-        >
-          <RotateCcw className="h-4 w-4" />
-          Start new order
-        </button>
+    <div className="flex h-full min-h-0 flex-col" style={{ background: K.screen }}>
+      {/* Marketing banner — restaurant images, which the menu file doesn't carry */}
+      <div
+        className="flex shrink-0 items-center justify-center"
+        style={{ height: dp(141), background: '#EDEDED', color: '#A9A9A9', fontSize: dp(14) }}
+      >
+        Marketing banner
       </div>
 
-      {/* Menu tabs (only when more than one menu exists) */}
-      {sortedMenus.length > 1 && (
-        <div className="shrink-0 bg-white px-4 pb-2">
-          <div className="flex gap-2 overflow-x-auto pb-1">
-            {sortedMenus.map((menu) => {
-              const isActive = menu.id === selectedMenuId;
-              return (
-                <button
-                  key={menu.id}
-                  type="button"
-                  onClick={() => setSelectedMenu(menu.id)}
-                  className={cn(
-                    'shrink-0 rounded-full px-4 py-2 text-sm font-semibold transition-colors',
-                    isActive ? 'bg-[#242528] text-white' : 'text-[#6B6B6B] hover:bg-[#F1F1F1]',
-                  )}
-                >
-                  {menu.posDisplayName || menu.menuName}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      {/* Header bar */}
+      <div
+        className="flex shrink-0 items-center justify-end"
+        style={{ height: dp(90), background: K.bar, padding: `0 ${dp(10)}`, gap: dp(10) }}
+      >
+        {hasTagsOrAllergens && (
+          <KButton variant="outline" style={headerButton}>
+            <span className="flex items-center" style={{ gap: dp(10) }}>
+              <FilterGlyph />
+              Allergens/tags
+            </span>
+          </KButton>
+        )}
+        <KButton variant="outline" onClick={onStartNewOrder} style={{ ...headerButton, marginRight: dp(8) }}>
+          <span className="flex items-center" style={{ gap: dp(10) }}>
+            <StartNewGlyph />
+            Start new order
+          </span>
+        </KButton>
+        <span className="flex items-center justify-center" style={{ width: dp(60), height: dp(60), color: K.dullBlack }} aria-hidden>
+          <svg viewBox="0 0 24 24" style={{ width: dp(34), height: dp(34) }} fill="none" stroke="currentColor" strokeWidth="1.8">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" strokeLinecap="round" />
+          </svg>
+        </span>
+      </div>
 
-      {/* Category tab bar — tapping scrolls to the section */}
+      {/* Category bar */}
       {sections.length > 0 && (
-        <div className="shrink-0 border-b border-black/5 bg-white px-4 py-2">
-          <div className="flex gap-2 overflow-x-auto pb-1">
-            {sections.map((s) => {
-              const isActive = s.categoryId === activeCategoryId;
-              return (
-                <button
-                  key={s.categoryId}
-                  ref={(el) => (tabRefs.current[s.categoryId] = el)}
-                  type="button"
-                  onClick={() => scrollToSection(s.categoryId)}
-                  className={cn(
-                    'flex shrink-0 items-center gap-2 rounded-full py-1.5 pl-1.5 pr-4 text-sm font-semibold transition-colors',
-                    isActive
-                      ? 'bg-[#ED7C69] text-white shadow-sm'
-                      : 'bg-[#F1F1F1] text-[#6B6B6B] hover:bg-[#E7E7E7]',
-                  )}
+        <div
+          className="flex shrink-0 items-start overflow-x-auto"
+          style={{ height: dp(154), background: K.bar, paddingLeft: dp(5), scrollbarWidth: 'none' }}
+        >
+          {sections.map((s) => {
+            const isActive = s.categoryId === activeCategoryId;
+            return (
+              <button
+                key={s.categoryId}
+                ref={(el) => (tabRefs.current[s.categoryId] = el)}
+                type="button"
+                onClick={() => scrollToSection(s.categoryId)}
+                className="flex shrink-0 flex-col items-stretch"
+                style={{
+                  width: dp(130),
+                  height: dp(140),
+                  margin: `${dp(4)} ${dp(8)} ${dp(10)}`,
+                  borderRadius: dp(10),
+                  background: isActive ? K.white : 'transparent',
+                  boxShadow: isActive ? `0 ${dp(1)} ${dp(4)} rgba(0,0,0,0.12)` : 'none',
+                }}
+              >
+                <KImage
+                  src={s.image}
+                  alt={s.name}
+                  fit="contain"
+                  iconSize={28}
+                  style={{ marginTop: dp(5), minHeight: 0, flex: 1, width: '100%', background: s.image ? 'transparent' : undefined }}
+                />
+                <span
+                  className="line-clamp-2 text-center"
+                  style={{
+                    margin: `${dp(4)} 0`,
+                    padding: `0 ${dp(3)}`,
+                    fontSize: dp(14),
+                    fontWeight: 500,
+                    lineHeight: 1.2,
+                    minHeight: '2.4em',
+                    color: K.black,
+                  }}
                 >
-                  <CategoryThumb name={s.name} image={s.image} />
                   {s.name}
-                </button>
-              );
-            })}
-          </div>
+                </span>
+              </button>
+            );
+          })}
         </div>
       )}
+      {/* item_shadow_header */}
+      <div className="shrink-0" style={{ height: dp(5), background: 'linear-gradient(rgba(0,0,0,0.08), transparent)' }} />
 
-      {/* One continuous scrolling list, grouped into labeled sections */}
-      <div ref={scrollRef} onScroll={syncActive} className="relative min-h-0 flex-1 overflow-y-auto px-4 py-4">
+      {/* One scrolling 4-column grid, a header per category */}
+      <div
+        ref={scrollRef}
+        onScroll={syncActive}
+        className="relative min-h-0 flex-1 overflow-y-auto"
+        style={{ margin: `0 ${dp(5)}` }}
+      >
         {sections.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-sm text-[#9A9A9A]">
+          <div className="flex h-full items-center justify-center text-center" style={{ fontSize: dp(24), padding: dp(40) }}>
             No kiosk-visible items in this menu
           </div>
         ) : (
           sections.map((s) => (
-            <section
-              key={s.categoryId}
-              ref={(el) => (sectionRefs.current[s.categoryId] = el)}
-              className="scroll-mt-2 pb-6"
-            >
-              <h2 className="mb-3 flex items-center gap-2 text-lg font-bold text-[#242528]">
-                {s.name}
+            <section key={s.categoryId} ref={(el) => (sectionRefs.current[s.categoryId] = el)}>
+              <h2
+                className="flex items-center"
+                style={{ paddingLeft: dp(10), paddingTop: dp(15), fontSize: dp(18), fontWeight: 500, gap: dp(8) }}
+              >
+                <span className="truncate">{s.name}</span>
                 <CategoryNoteBadge category={s.category} />
               </h2>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-4">
                 {s.items.map((item) => (
-                  <KioskItemCard key={item.id} item={item} onClick={() => onSelectItem(item)} />
+                  <KioskItemCard
+                    key={item.id}
+                    item={item}
+                    hidePrice={sizedItemIds.has(item.id) && item.itemPrice === 0}
+                    onClick={() => onSelectItem(item)}
+                  />
                 ))}
               </div>
             </section>
@@ -225,46 +276,39 @@ export function KioskMenuScreen({
         )}
       </div>
 
-      {/* Cart footer */}
-      <div className="shrink-0 border-t border-black/5 bg-white px-4 py-3">
-        <button
-          type="button"
-          onClick={onViewCart}
-          disabled={cartCount === 0}
-          className={cn(
-            'flex w-full items-center justify-between rounded-2xl px-5 py-3.5 text-base font-semibold text-white transition-colors',
-            cartCount === 0 ? 'cursor-not-allowed bg-[#D9D9D9]' : 'bg-[#ED7C69] hover:bg-[#E06A55]',
-          )}
-        >
-          <span className="flex items-center gap-2">
-            <ShoppingCart className="h-5 w-5" />
-            View Cart{cartCount > 0 ? ` (${cartCount})` : ''}
-          </span>
-          <span className="tabular-nums">${subtotal.toFixed(2)}</span>
-        </button>
-      </div>
+      {cartLineCount > 0 && (
+        <KFooter
+          left={
+            <KButton variant="outline" onClick={onViewCart} style={footerButton}>
+              View cart ({cartLineCount})
+            </KButton>
+          }
+          right={
+            <KButton variant="primary" onClick={onCheckout} style={footerButton}>
+              Checkout (${kioskMoney(subtotal)})
+            </KButton>
+          }
+        />
+      )}
     </div>
   );
 }
 
-/** Small round category image shown inside each category tab. */
-function CategoryThumb({ name, image }: { name: string; image: string }) {
-  const [imgError, setImgError] = useState(false);
-  const showImage = image && !imgError;
+/** `drawable/ic_filter` stand-in. */
+function FilterGlyph() {
   return (
-    <div className="h-7 w-7 shrink-0 overflow-hidden rounded-full bg-white/70">
-      {showImage ? (
-        <img
-          src={image}
-          alt={name}
-          className="h-full w-full object-cover"
-          onError={() => setImgError(true)}
-        />
-      ) : (
-        <div className="flex h-full w-full items-center justify-center text-[#C9C9C9]">
-          <UtensilsCrossed className="h-3.5 w-3.5" />
-        </div>
-      )}
-    </div>
+    <svg viewBox="0 0 24 24" style={{ width: dp(20), height: dp(20) }} fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+      <path d="M4 6h16M7 12h10M10 18h4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** `drawable/ic_start_new` stand-in. */
+function StartNewGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" style={{ width: dp(20), height: dp(20) }} fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M3 3v5h5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
