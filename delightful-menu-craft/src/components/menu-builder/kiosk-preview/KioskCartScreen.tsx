@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils';
 import { ChevronLeft, Minus, Plus, UtensilsCrossed } from 'lucide-react';
 import type { Item } from '@/types/menu';
 import { effectiveUnitPrice } from '@/lib/posPricing';
+import { pizzaToppingLabel } from '@/lib/pizza';
 import type { CartLine } from './KioskPreview';
 
 interface KioskCartScreenProps {
@@ -32,11 +33,12 @@ export function KioskCartScreen({
 
   /** Dot-joined option names for a line ("Medium · Warm it up"). */
   const optionSummary = (line: CartLine): string =>
-    Object.values(line.selectedOptions)
-      .flat()
-      .map((optionId) => {
+    Object.entries(line.selectedOptions)
+      .flatMap(([modId, ids]) => ids.map((optionId) => [Number(modId), optionId] as const))
+      .map(([modId, optionId]) => {
         const option = modifierOptions.find((o) => o.id === optionId);
-        return option ? option.posDisplayName || option.optionName : null;
+        if (!option) return null;
+        return pizzaToppingLabel(option.posDisplayName || option.optionName, line.pizzaSides?.[modId]?.[optionId]);
       })
       .filter((n): n is string => !!n)
       .join(' · ');

@@ -1,10 +1,10 @@
 import { useMemo } from 'react';
+import { CircleSlash } from 'lucide-react';
 import { useMenuStore } from '@/store/menuStore';
 import { cn } from '@/lib/utils';
-import { shortenName } from '@/lib/shortenName';
 import type { Item } from '@/types/menu';
 import { ItemNoteBadge } from '@/contexts/ShareFeedbackContext';
-import { POS_TILE_HEIGHT, POS_TILE_WIDTH } from './posTileStyles';
+import { POS_OUT_OF_STOCK, QSR_ITEM_TILE, posColor, posTint } from './posTileStyles';
 import { isAvailableOnChannelAt } from '@/lib/visibility';
 import { collectCategorySubtreeIds } from '@/lib/categoryTree';
 
@@ -13,6 +13,14 @@ interface QSRMenuPanelProps {
   searchQuery?: string;
 }
 
+/** The POS fills each category column with up to 10 items before starting the next (`QsrHandlerImpl.kt:30`). */
+const ITEMS_PER_COLUMN = 10;
+
+/**
+ * QSR "one-view" menu: one horizontally scrolling strip. Each category is a coloured header
+ * bar over its items, which run down in columns of up to 10 (android-pos `fragment_qsr_menu.xml`,
+ * `QsrMenuRepoImpl.kt:737-757`).
+ */
 export function QSRMenuPanel({ onAddToTicket, searchQuery = '' }: QSRMenuPanelProps) {
   const { categories, items, categoryItems, selectedMenuId } = useMenuStore();
 
@@ -57,9 +65,9 @@ export function QSRMenuPanel({ onAddToTicket, searchQuery = '' }: QSRMenuPanelPr
   const q = searchQuery.trim().toLowerCase();
 
   return (
-    <div className="flex gap-3 h-full min-h-0">
+    <div className="flex h-full min-h-0 items-start gap-[6px]">
       {menuColumns.map(({ category, flatItems }) => {
-        const accent = category.color || '#f97316';
+        const color = posColor(category.color);
         const visibleItems = q
           ? flatItems.filter(
               (item) =>
@@ -67,36 +75,29 @@ export function QSRMenuPanel({ onAddToTicket, searchQuery = '' }: QSRMenuPanelPr
                 (item.posDisplayName || '').toLowerCase().includes(q),
             )
           : flatItems;
+        const columns: Item[][] = [];
+        for (let i = 0; i < visibleItems.length; i += ITEMS_PER_COLUMN) {
+          columns.push(visibleItems.slice(i, i + ITEMS_PER_COLUMN));
+        }
+        if (columns.length === 0) columns.push([]);
         return (
-          <div
-            key={category.id}
-            className="flex flex-col gap-2 h-full min-h-0 max-h-full w-max shrink-0"
-          >
-            {/* Category header — half tile height; width grows with item columns */}
+          <div key={category.id} className="flex w-max shrink-0 flex-col">
+            {/* Category header: solid category colour, black Poppins Medium 11sp, left-aligned (`item_category_qsr.xml`) */}
             <div
-              className="w-full min-w-[118px] sm:min-w-[128px] h-[37px] rounded-md flex items-center justify-center px-2 text-center text-[11px] font-semibold text-white shadow-sm shrink-0 leading-tight"
-              style={{ backgroundColor: accent }}
+              className="relative w-full min-w-[101px] truncate rounded-[5px] px-[6px] py-[6px] text-left text-[11px] font-medium leading-tight text-black"
+              style={{ backgroundColor: color }}
             >
               {category.posDisplayName || category.categoryName}
             </div>
 
-            {/* Items flow down then wrap right; column width grows — no inner horizontal scroll */}
-            <div
-              className={cn(
-                'flex flex-1 min-h-0 h-full max-h-full min-w-[118px] sm:min-w-[128px]',
-                'flex-col flex-wrap content-start items-start gap-x-2 gap-y-1.5',
-                'overflow-x-visible overflow-y-hidden',
-              )}
-            >
-              {visibleItems.map((item) => (
-                <ItemTile key={item.id} item={item} accent={accent} onClick={() => onAddToTicket(item)} />
+            <div className="flex">
+              {columns.map((col, idx) => (
+                <div key={idx} className="flex flex-col">
+                  {col.map((item) => (
+                    <ItemTile key={item.id} item={item} color={color} onClick={() => onAddToTicket(item)} />
+                  ))}
+                </div>
               ))}
-
-              {visibleItems.length === 0 && (
-                <p className="text-[10px] text-zinc-600 text-center py-4 w-full min-w-[118px] sm:min-w-[128px]">
-                  Empty
-                </p>
-              )}
             </div>
           </div>
         );
@@ -105,15 +106,7 @@ export function QSRMenuPanel({ onAddToTicket, searchQuery = '' }: QSRMenuPanelPr
   );
 }
 
-function ItemTile({
-  item,
-  accent,
-  onClick,
-}: {
-  item: Item;
-  accent: string;
-  onClick: () => void;
-}) {
+function ItemTile({ item, color, onClick }: { item: Item; color: string; onClick: () => void }) {
   const isUnavailable = item.stockStatus !== 'inStock';
   return (
     <button
@@ -121,24 +114,18 @@ function ItemTile({
       onClick={onClick}
       disabled={isUnavailable}
       className={cn(
-        `relative ${POS_TILE_WIDTH} ${POS_TILE_HEIGHT} rounded-lg box-border flex flex-col items-stretch justify-between px-2.5 py-2.5 text-left transition-colors shrink-0`,
-        'bg-[hsl(var(--pos-menu-tile))] border border-zinc-700/80',
-        'hover:border-zinc-500 hover:bg-zinc-800/80',
-        isUnavailable && 'opacity-45 border-red-900/50 cursor-not-allowed',
+        // 101×49dp, margins end 9 / top 3 / bottom 4, Poppins Regular 11sp up to 3 lines, top-left.
+        `relative ${QSR_ITEM_TILE} mb-[4px] mr-[9px] mt-[3px] box-border flex shrink-0 items-start overflow-hidden rounded-[5px] px-[5px] py-[3px] text-left transition-transform active:scale-[0.96]`,
+        isUnavailable ? POS_OUT_OF_STOCK : 'text-white',
       )}
-      style={{ borderLeftWidth: 4, borderLeftColor: accent }}
+      style={isUnavailable ? undefined : { backgroundColor: posTint(color, 30) }}
     >
-      <span
-        className={cn(
-          'text-[12px] font-medium leading-snug text-zinc-100 line-clamp-2',
-          isUnavailable && 'line-through',
-        )}
-      >
-        {shortenName(item.posDisplayName || item.itemName)}
+      <span className="line-clamp-3 text-[11px] font-normal leading-[1.2]">
+        {item.posDisplayName || item.itemName}
       </span>
-      <span className="text-[11px] font-semibold text-[hsl(var(--pos-accent-muted))] tabular-nums shrink-0">
-        ${item.itemPrice.toFixed(2)}
-      </span>
+      {isUnavailable && (
+        <CircleSlash className="absolute bottom-[3px] right-[3px] h-[14px] w-[14px]" aria-label="Out of stock" />
+      )}
       <ItemNoteBadge item={item} />
     </button>
   );

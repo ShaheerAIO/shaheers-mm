@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import { useMenuStore } from '@/store/menuStore';
 import { cn } from '@/lib/utils';
-import { Minus, Plus } from 'lucide-react';
+import { CircleSlash, Info, Minus, Plus } from 'lucide-react';
 import type {
   Item,
   Modifier,
@@ -9,7 +9,19 @@ import type {
   ModifierModifierOption,
   ItemModifier,
 } from '@/types/menu';
-import { POS_TILE_FRAME } from './posTileStyles';
+import {
+  POS_OUT_OF_STOCK,
+  POS_SELECTED,
+  QSR_MOD_MULTI_TILE,
+  QSR_MOD_TILE,
+  TSR_GRID,
+  TSR_MOD_GROUP_TILE,
+  TSR_TILE,
+  posColor,
+  posLighten,
+  posOptionPrice,
+  posTint,
+} from './posTileStyles';
 
 /** Canonical modifier behavior type. Checks modType first, falls back to isOptional string for legacy data. */
 export function getEffectiveModType(mod: Modifier): 'Required' | 'Push Optional' | 'Optional' {
@@ -128,8 +140,6 @@ export function filterRootItemModifiers(linked: Modifier[], allModifiers: Modifi
   });
 }
 
-export type PizzaSide = 'left' | 'right' | 'whole';
-
 export function getChildModifiersForInit(modifier: Modifier, allModifiers: Modifier[]): Modifier[] {
   if (modifier.modifierIds) {
     const fromIds = modifier.modifierIds
@@ -143,7 +153,7 @@ export function getChildModifiersForInit(modifier: Modifier, allModifiers: Modif
   return allModifiers.filter((m) => m.parentModifierId === modifier.id);
 }
 
-/** Seed defaults from join table, overlay saved ticket selections, derive pizza sides for edit flows. */
+/** Seed defaults from join table, then overlay saved ticket selections (edit flows). */
 export function buildInitialModifierState(
   item: Item,
   initialSelectedOptions: Record<number, number[]> | undefined,
@@ -151,7 +161,7 @@ export function buildInitialModifierState(
   modifiers: Modifier[],
   modifierModifierOptions: ModifierModifierOption[],
   modifierOptions: ModifierOption[],
-): { selectedOptions: Record<number, number[]>; pizzaSides: Record<number, PizzaSide> } {
+): { selectedOptions: Record<number, number[]> } {
   const defaults: Record<number, number[]> = {};
   const seedDefaults = (modId: number) => {
     const defaultOpts = modifierModifierOptions
@@ -178,42 +188,8 @@ export function buildInitialModifierState(
     }
   }
 
-  const pizzaSides: Record<number, PizzaSide> = {};
-  const visitPizza = (mod: Modifier) => {
-    const children = getChildModifiersForInit(mod, modifiers);
-    if (children.length > 0) {
-      children.forEach(visitPizza);
-      return;
-    }
-    if (mod.pizzaSelection) {
-      for (const oid of merged[mod.id] ?? []) {
-        pizzaSides[oid] = 'whole';
-      }
-    }
-  };
-  itemModifiers
-    .filter((im) => im.itemId === item.id)
-    .map((im) => modifiers.find((m) => m.id === im.modifierId))
-    .filter((m): m is Modifier => m !== undefined)
-    .forEach((m) => visitPizza(m));
-
-  return { selectedOptions: merged, pizzaSides };
+  return { selectedOptions: merged };
 }
-
-/** Excel often exports booleans as the string "FALSE" — don't show as a rule header. */
-export function isMeaningfulOptionalLabel(value: string | undefined): boolean {
-  const t = value?.trim() ?? '';
-  if (!t) return false;
-  const lower = t.toLowerCase();
-  if (lower === 'false' || lower === 'true') return false;
-  // Legacy / noisy default; don't show as a rule line in POS
-  if (lower === 'select any') return false;
-  return true;
-}
-
-const SIDE_LABELS: Record<PizzaSide, string> = { left: 'Left Half', right: 'Right Half', whole: 'Whole' };
-const SIDE_SHORT: Record<PizzaSide, string> = { left: 'L', right: 'R', whole: 'W' };
-const SIDE_COLORS: Record<PizzaSide, string> = { left: 'bg-blue-500', right: 'bg-green-500', whole: 'bg-orange-500' };
 
 interface ModifierPanelProps {
   item: Item;
@@ -225,7 +201,19 @@ interface ModifierPanelProps {
   initialQty?: number;
   /** When true, POS ticket overlay should dim (same condition as Done disabled: !canPressDone). */
   onTicketBlockChange?: (blocked: boolean) => void;
+  /** QSR: stacked group rows (`qsr_modifier_layout.xml`). TSR: group tile grid (`TsrModifierGroupAdapter.kt`). */
+  variant?: 'qsr' | 'tsr';
+  /** Reopened ticket line: the POS labels Cancel "Remove". */
+  isEditing?: boolean;
 }
+
+type OptionEntry = {
+  modifierOptionId: number;
+  option?: ModifierOption;
+  isDefaultSelected: boolean;
+  maxQtyPerOption?: number;
+  maxLimit: number;
+};
 
 export function ModifierPanel({
   item,
@@ -235,6 +223,8 @@ export function ModifierPanel({
   initialSelectedOptions,
   initialQty,
   onTicketBlockChange,
+  variant = 'qsr',
+  isEditing = false,
 }: ModifierPanelProps) {
   const { itemModifiers, modifiers, modifierModifierOptions, modifierOptions } = useMenuStore();
 
@@ -262,11 +252,10 @@ export function ModifierPanel({
       modifierOptions,
     ),
   );
+  // The Android POS has no pizza side picker (`pizzaSelection` is "not in pos" —
+  // android-pos commons Modifier.kt:63). Pizza groups are ordinary option tiles here;
+  // halves are built from nested modifiers (TOPPINGS → WHOLE / H&H → LEFT / RIGHT).
   const [selectedOptions, setSelectedOptions] = useState(() => initialBundle.selectedOptions);
-  // Pizza side selection: optionId -> side chosen
-  const [pizzaSides, setPizzaSides] = useState(() => initialBundle.pizzaSides);
-  // Currently active side when selecting pizza toppings
-  const [currentPizzaSide, setCurrentPizzaSide] = useState<PizzaSide>('whole');
 
   const [qty, setQty] = useState(() => initialQty ?? 1);
 
@@ -369,29 +358,6 @@ export function ModifierPanel({
       next.splice(idx, 1);
       return { ...prev, [modifierId]: next };
     });
-  };
-
-  const togglePizzaOption = (modifierId: number, optionId: number) => {
-    const existingSide = pizzaSides[optionId];
-    let newPizzaSides: Record<number, PizzaSide>;
-
-    if (existingSide === currentPizzaSide) {
-      // Deselect
-      newPizzaSides = { ...pizzaSides };
-      delete newPizzaSides[optionId];
-    } else {
-      // Select or switch side
-      newPizzaSides = { ...pizzaSides, [optionId]: currentPizzaSide };
-    }
-
-    setPizzaSides(newPizzaSides);
-
-    // Sync selectedOptions for this modifier
-    const optionsForMod = getOptions(modifierId).map((o) => o.modifierOptionId);
-    const selected = Object.entries(newPizzaSides)
-      .filter(([k]) => optionsForMod.includes(parseInt(k)))
-      .map(([k]) => parseInt(k));
-    setSelectedOptions((prev) => ({ ...prev, [modifierId]: selected }));
   };
 
   const getChildModifiers = (modifier: Modifier): Modifier[] => {
@@ -501,384 +467,369 @@ export function ModifierPanel({
     };
   }, [canPressDone, onTicketBlockChange]);
 
-  /** Leaf modifier: option tiles (and pizza side strip when applicable).
-   *  `blocked` = an ancestor container's engaged-children Max is reached and
-   *  this branch is untouched, so its options are greyed until a slot frees. */
-  const renderFlatLeaf = (mod: Modifier, blocked = false) => {
-    const currentOptions = getOptions(mod.id);
+
+  const isTsr = variant === 'tsr';
+  const color = posColor(categoryColor);
+  /** TSR: which top-level group is open below the group grid (the first one to start). */
+  const [openRootId, setOpenRootId] = useState<number | null>(() => attachedModifiers[0]?.id ?? null);
+
+  const isRequired = (mod: Modifier) => getEffectiveModType(mod) === 'Required';
+  const maxBadge = (mod: Modifier) => (!mod.noMaxSelection && mod.maxSelector > 0 ? mod.maxSelector : null);
+
+  /** Required "*" and max badge shown on group / sub-group tiles. */
+  const groupMarks = (mod: Modifier, starClass: string) => {
+    const max = maxBadge(mod);
     return (
-      <div>
-        {(() => {
-          const et = getEffectiveModType(mod);
-          const label = et === 'Push Optional' ? 'Pre-selected' : isMeaningfulOptionalLabel(mod.isOptional) ? mod.isOptional : null;
-          return label ? <p className="text-[10px] text-zinc-600 mb-2 uppercase tracking-wider font-medium">{label}</p> : null;
-        })()}
-
-        {mod.pizzaSelection && (
-          <div className="flex gap-1.5 mb-2">
-            {(['left', 'right', 'whole'] as PizzaSide[]).map((side) => (
-              <button
-                key={side}
-                type="button"
-                onClick={() => setCurrentPizzaSide(side)}
-                className={cn(
-                  'flex-1 py-2 rounded-lg text-xs font-semibold uppercase tracking-wide border transition-colors',
-                  currentPizzaSide === side
-                    ? 'bg-orange-500/20 border-orange-500 text-orange-400'
-                    : 'bg-zinc-800/60 border-zinc-700 text-zinc-400 hover:border-zinc-500',
-                )}
-              >
-                {SIDE_LABELS[side]}
-              </button>
-            ))}
-          </div>
+      <>
+        {isRequired(mod) && (
+          <span className={cn('absolute right-[5px] top-[3px] text-[17px] font-medium leading-none', starClass)}>*</span>
         )}
-
-        <div className="flex flex-wrap gap-2">
-          {currentOptions.map(
-            ({ modifierOptionId, option, isDefaultSelected, maxQtyPerOption = 1, maxLimit }) => {
-            const surcharge = typeof maxLimit === 'number' && maxLimit > 0 ? maxLimit : 0;
-            const isPizza = mod.pizzaSelection;
-            const activeSelections = selectedOptions[mod.id];
-            const pizzaSide = pizzaSides[modifierOptionId];
-            const isMultiQty = !isPizza && maxQtyPerOption !== 1;
-            const qty = isMultiQty
-              ? (activeSelections?.filter((id) => id === modifierOptionId).length ?? 0)
-              : 0;
-            const isSelected = isPizza
-              ? pizzaSide !== undefined
-              : isMultiQty
-                ? qty > 0
-                : activeSelections !== undefined
-                  ? activeSelections.includes(modifierOptionId)
-                  : isDefaultSelected;
-            const atMax =
-              !mod.noMaxSelection &&
-              mod.maxSelector > 0 &&
-              (activeSelections?.length ?? 0) >= mod.maxSelector;
-            const isBlockedByMax = blocked || (!isSelected && !isPizza && atMax);
-
-            return (
-              <button
-                key={modifierOptionId}
-                type="button"
-                disabled={isBlockedByMax}
-                onClick={() =>
-                  isPizza
-                    ? togglePizzaOption(mod.id, modifierOptionId)
-                    : isMultiQty
-                      ? incrementOption(mod.id, modifierOptionId, mod.multiSelect, maxQtyPerOption, mod.maxSelector, mod.noMaxSelection)
-                      : toggleOption(mod.id, modifierOptionId, mod.multiSelect, mod.maxSelector, mod.noMaxSelection)
-                }
-                className={cn(
-                  `${POS_TILE_FRAME} flex flex-col items-center justify-center gap-0.5 px-2 py-1 text-xs font-semibold text-center transition-all border relative`,
-                  isSelected
-                    ? 'bg-orange-500/20 border-[hsl(var(--pos-accent))] text-[hsl(var(--pos-accent-muted))]'
-                    : isBlockedByMax
-                      ? 'bg-zinc-800/40 border-zinc-800 text-zinc-600 opacity-40 cursor-not-allowed'
-                      : 'bg-zinc-800/60 border-zinc-700 text-zinc-300 hover:border-zinc-500 hover:bg-zinc-800',
-                )}
-                style={{ borderLeftWidth: 4, borderLeftColor: categoryColor }}
-              >
-                <span className="line-clamp-2 leading-tight px-0.5 min-h-0">
-                  {option?.posDisplayName || option?.optionName}
-                </span>
-                {surcharge > 0 ? (
-                  <span className="text-[10px] font-semibold text-[hsl(var(--pos-accent-muted))] tabular-nums leading-none shrink-0">
-                    {mod.isSizeModifier ? `$${surcharge.toFixed(2)}` : `+$${surcharge.toFixed(2)}`}
-                  </span>
-                ) : null}
-                {/* Pizza side badge */}
-                {isPizza && pizzaSide && (
-                  <span
-                    className={cn(
-                      'absolute top-1 right-1 w-4 h-4 rounded-full text-[9px] font-bold flex items-center justify-center text-white',
-                      SIDE_COLORS[pizzaSide],
-                    )}
-                  >
-                    {SIDE_SHORT[pizzaSide]}
-                  </span>
-                )}
-                {/* Multi-qty count badge */}
-                {isMultiQty && qty > 0 && (
-                  <span className="absolute top-1 right-1 min-w-[18px] h-[18px] px-0.5 rounded-full bg-orange-500 text-[9px] font-bold flex items-center justify-center text-white leading-none pointer-events-none">
-                    ×{qty}
-                  </span>
-                )}
-                {/* Decrement button — span with role to avoid nested <button> invalidity */}
-                {isMultiQty && qty > 0 && (
-                  <span
-                    role="button"
-                    aria-label="Decrease quantity"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      decrementOption(mod.id, modifierOptionId);
-                    }}
-                    className="absolute bottom-1 left-1 w-[18px] h-[18px] rounded-full bg-zinc-700 hover:bg-zinc-500 border border-zinc-600 flex items-center justify-center text-white transition-colors cursor-pointer"
-                  >
-                    <Minus className="w-2.5 h-2.5" />
-                  </span>
-                )}
-              </button>
-            );
-          })}
-          {currentOptions.length === 0 && (
-            <p className="w-full text-center text-zinc-600 text-xs py-4">No options defined</p>
-          )}
-        </div>
-      </div>
+        {max !== null && (
+          <span className="absolute bottom-[3px] right-[3px] flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-black/60 px-[3px] text-[9px] font-medium leading-none text-white">
+            {max}
+          </span>
+        )}
+      </>
     );
   };
 
+  /** One option tile. Taps past a limit are ignored, as on the POS (no greying). */
+  const renderOptionTile = (mod: Modifier, entry: OptionEntry, nestedParent: boolean, blocked: boolean) => {
+    const { modifierOptionId, option, isDefaultSelected, maxQtyPerOption = 1, maxLimit } = entry;
+    const price = typeof maxLimit === 'number' && maxLimit > 0 ? maxLimit : 0;
+    const activeSelections = selectedOptions[mod.id];
+    const isMultiQty = maxQtyPerOption !== 1;
+    const count = activeSelections?.filter((id) => id === modifierOptionId).length ?? 0;
+    const isSelected = isMultiQty
+      ? count > 0
+      : activeSelections !== undefined
+        ? activeSelections.includes(modifierOptionId)
+        : isDefaultSelected;
+    const outOfStock = option?.isStockAvailable === false;
+    const name = option?.posDisplayName || option?.optionName;
+    const tap = () => {
+      if (blocked || outOfStock) return;
+      if (isMultiQty) {
+        incrementOption(mod.id, modifierOptionId, mod.multiSelect, maxQtyPerOption, mod.maxSelector, mod.noMaxSelection);
+      } else {
+        toggleOption(mod.id, modifierOptionId, mod.multiSelect, mod.maxSelector, mod.noMaxSelection);
+      }
+    };
+
+    // QSR: category colour at 30% (10% + 1dp border under a nested parent). TSR: #2F2F34 with a bar lightened 40%.
+    const frame = isTsr ? `${TSR_TILE} border-l-[10px]` : isMultiQty ? QSR_MOD_MULTI_TILE : QSR_MOD_TILE;
+    const style = isTsr
+      ? { borderLeftColor: posLighten(color, 40) }
+      : outOfStock || isSelected
+        ? undefined
+        : nestedParent
+          ? { backgroundColor: posTint(color, 10), boxShadow: `inset 0 0 0 1px ${color}` }
+          : { backgroundColor: posTint(color, 30) };
+    const tileClass = cn(
+      `relative ${frame} box-border flex shrink-0 flex-col overflow-hidden rounded-[5px] px-[5px] pb-[3px] pt-[12px] text-left`,
+      outOfStock
+        ? POS_OUT_OF_STOCK
+        : isSelected
+          ? POS_SELECTED
+          : isTsr
+            ? 'bg-[hsl(var(--pos-surface))] text-white'
+            : 'text-white',
+    );
+    const label = (
+      <>
+        {price > 0 && (
+          <span className="absolute right-[4px] top-[2px] text-[10px] leading-none tabular-nums">
+            {posOptionPrice(price)}
+          </span>
+        )}
+        <span className={cn('line-clamp-2 leading-[1.2]', isTsr ? 'text-[13px]' : 'text-[12px]')}>{name}</span>
+      </>
+    );
+
+    if (isMultiQty) {
+      // Multiplier tile: name over a 24dp −/count/+ control (`qsr_mod_multi_layout.xml`).
+      return (
+        <div key={modifierOptionId} className={tileClass} style={style}>
+          {label}
+          <div className="mt-auto flex items-center justify-center gap-[6px]">
+            <button
+              type="button"
+              aria-label="Decrease quantity"
+              onClick={() => decrementOption(mod.id, modifierOptionId)}
+              className="flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[hsl(var(--pos-oos-bg))] text-white"
+            >
+              <Minus className="h-3 w-3" />
+            </button>
+            <span className="min-w-[12px] text-center text-[11px] tabular-nums">{count}</span>
+            <button
+              type="button"
+              aria-label="Increase quantity"
+              onClick={tap}
+              className="flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[hsl(var(--pos-primary))] text-white"
+            >
+              <Plus className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <button
+        key={modifierOptionId}
+        type="button"
+        onClick={tap}
+        className={cn(tileClass, 'justify-center transition-transform active:scale-[0.96]')}
+        style={style}
+      >
+        {label}
+        {outOfStock && <CircleSlash className="absolute bottom-[3px] right-[3px] h-[14px] w-[14px]" aria-label="Out of stock" />}
+      </button>
+    );
+  };
+
+  /** Sub-group tile (a nested modifier that drills down). */
+  const renderSubGroupTile = (child: Modifier, isOpen: boolean, onClick: () => void) => (
+    <button
+      key={child.id}
+      type="button"
+      onClick={onClick}
+      className={cn(
+        'relative box-border flex shrink-0 items-center overflow-hidden rounded-[5px] px-[6px] text-left',
+        isTsr ? `${TSR_TILE} border-l-[10px]` : QSR_MOD_TILE,
+        isOpen ? POS_SELECTED : isTsr ? 'bg-[hsl(var(--pos-surface))] text-white' : 'text-white',
+      )}
+      style={
+        isTsr
+          ? { borderLeftColor: posLighten(color, 20) }
+          : isOpen
+            ? undefined
+            : { backgroundColor: posTint(color, 30) }
+      }
+    >
+      <span className={cn('line-clamp-3 leading-[1.2]', isTsr ? 'text-[13px]' : 'text-[12px]')}>
+        {child.posDisplayName || child.modifierName}
+      </span>
+      {groupMarks(child, isTsr ? 'text-[hsl(var(--pos-hold))]' : 'text-white')}
+    </button>
+  );
+
+  const levelGrid = isTsr ? TSR_GRID : 'flex flex-wrap gap-[6px]';
+
   /**
-   * Nested modifiers: horizontal row per level; deeper levels stack below within this root.
-   * `path` / `onPathChange` are scoped to one top-level modifier.
+   * A modifier's level: its option tiles, or its sub-group tiles with the open child's level
+   * stacked beneath (android-pos `QsrModifierGroupAdapter.kt:212-251, 393-399`).
+   * `blocked` = an ancestor's engaged-children Max is reached and this branch is untouched.
    */
-  const renderNestedDrill = (
+  const renderLevel = (
     mod: Modifier,
     depth: number,
     path: number[],
     onPathChange: (next: number[]) => void,
     blocked = false,
-  ) => {
+  ): JSX.Element => {
     const children = getChildModifiers(mod);
     if (children.length === 0) {
-      return renderFlatLeaf(mod, blocked);
+      const options = getOptions(mod.id);
+      return (
+        <div className={levelGrid}>
+          {options.map((o) => renderOptionTile(mod, o, depth > 0, blocked))}
+          {options.length === 0 && <p className="py-3 text-[11px] text-[hsl(var(--pos-text-muted))]">No options defined</p>}
+        </div>
+      );
     }
 
-    // This container's Min/Max constrain how many CHILD modifiers the guest
-    // engages (a child is engaged when anything in its subtree is selected).
-    // At Max, untouched children grey out until a slot is freed.
-    const engagedChildIds = new Set(
-      children.filter((c) => subtreeSelectionCount(c) > 0).map((c) => c.id),
-    );
-    const maxEngaged =
-      mod.noMaxSelection || mod.maxSelector <= 0 ? Number.POSITIVE_INFINITY : mod.maxSelector;
+    const engagedChildIds = new Set(children.filter((c) => subtreeSelectionCount(c) > 0).map((c) => c.id));
+    const maxEngaged = mod.noMaxSelection || mod.maxSelector <= 0 ? Number.POSITIVE_INFINITY : mod.maxSelector;
     const atMaxEngaged = engagedChildIds.size >= maxEngaged;
-    const minEngaged = mod.minSelector;
-    const engagementHint =
-      minEngaged >= 1
-        ? isFinite(maxEngaged)
-          ? maxEngaged === minEngaged
-            ? `Choose ${minEngaged}`
-            : `Choose ${minEngaged}–${maxEngaged}`
-          : `Choose at least ${minEngaged}`
-        : isFinite(maxEngaged) && maxEngaged < children.length
-          ? `Choose up to ${maxEngaged}`
-          : null;
-
-    const selectedIdAtDepth = path[depth];
-    const selectedChild =
-      selectedIdAtDepth !== undefined
-        ? children.find((c) => c.id === selectedIdAtDepth)
-        : undefined;
+    const openChild = path[depth] !== undefined ? children.find((c) => c.id === path[depth]) : undefined;
 
     return (
-      <div className="flex flex-col gap-2 w-full min-w-0">
-        {engagementHint && (
-          <p className="text-[10px] text-zinc-600 uppercase tracking-wider font-medium">
-            {engagementHint}
-          </p>
-        )}
-        <div className="flex flex-wrap gap-2 content-start">
-          {children.map((child) => {
-            const isOpen = selectedIdAtDepth === child.id;
-            const childBlocked = blocked || (atMaxEngaged && !engagedChildIds.has(child.id));
-            return (
-              <button
-                key={child.id}
-                type="button"
-                // Keep an already-open child clickable so it can still be closed.
-                disabled={childBlocked && !isOpen}
-                onClick={() => {
-                  onPathChange(
-                    path[depth] === child.id
-                      ? path.slice(0, depth)
-                      : [...path.slice(0, depth), child.id],
-                  );
-                }}
-                className={cn(
-                  `${POS_TILE_FRAME} flex flex-col items-center justify-center gap-0.5 px-2 text-xs font-semibold text-center transition-all border`,
-                  isOpen
-                    ? 'bg-orange-500/20 border-[hsl(var(--pos-accent))] text-[hsl(var(--pos-accent-muted))]'
-                    : childBlocked
-                      ? 'bg-zinc-800/40 border-zinc-800 text-zinc-600 opacity-40 cursor-not-allowed'
-                      : 'bg-zinc-800/60 border-zinc-700 text-zinc-300 hover:border-zinc-500 hover:bg-zinc-800',
-                )}
-                style={{ borderLeftWidth: 4, borderLeftColor: categoryColor }}
-              >
-                <span className="line-clamp-3 leading-tight px-0.5">
-                  {child.posDisplayName || child.modifierName}
-                </span>
-                {(() => {
-                  const et = getEffectiveModType(child);
-                  const label = et === 'Push Optional' ? 'Pre-selected' : isMeaningfulOptionalLabel(child.isOptional) ? child.isOptional : null;
-                  return label ? <span className="text-[9px] text-zinc-500 font-normal line-clamp-1">{label}</span> : null;
-                })()}
-              </button>
-            );
-          })}
+      <div className="flex min-w-0 flex-col gap-[6px]">
+        <div className={levelGrid}>
+          {children.map((child) =>
+            renderSubGroupTile(child, openChild?.id === child.id, () =>
+              onPathChange(path[depth] === child.id ? path.slice(0, depth) : [...path.slice(0, depth), child.id]),
+            ),
+          )}
         </div>
-        {selectedChild && (
-          <div className="w-full min-w-0 border-t border-zinc-800/60 pt-2 flex flex-col gap-2">
-            {renderNestedDrill(
-              selectedChild,
-              depth + 1,
-              path,
-              onPathChange,
-              blocked || (atMaxEngaged && !engagedChildIds.has(selectedChild.id)),
-            )}
-          </div>
-        )}
+        {openChild &&
+          renderLevel(
+            openChild,
+            depth + 1,
+            path,
+            onPathChange,
+            blocked || (atMaxEngaged && !engagedChildIds.has(openChild.id)),
+          )}
       </div>
     );
   };
 
   const renderModifierBody = (rootMod: Modifier) => {
     const path = drillPathByRoot[rootMod.id] ?? [];
-    const onPathChange = (next: number[]) =>
-      setDrillPathByRoot((s) => ({ ...s, [rootMod.id]: next }));
-    return renderNestedDrill(rootMod, 0, path, onPathChange);
+    const onPathChange = (next: number[]) => setDrillPathByRoot((s) => ({ ...s, [rootMod.id]: next }));
+    return renderLevel(rootMod, 0, path, onPathChange);
+  };
+
+  const isLocked = (mod: Modifier) => !mod.isSizeModifier && !sizeIsSelected && sizeModifier !== null;
+
+  const outlineBtn =
+    'flex items-center justify-center rounded-[5px] border border-[hsl(var(--pos-tertiary))] text-[11px] font-medium text-white';
+  const doneBtn = cn(
+    'flex items-center justify-center rounded-[5px] bg-[hsl(var(--pos-primary))] text-[11px] font-medium text-white',
+    !canPressDone && 'cursor-not-allowed opacity-50',
+  );
+  const pressDone = () => {
+    if (canPressDone) onDone(item, selectedOptions, qty);
   };
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
-      {/* Item header */}
-      <div
-        className="flex items-center justify-between px-4 py-3 shrink-0 gap-3"
-        style={{ borderBottom: `2px solid ${categoryColor}` }}
-      >
-        <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-semibold text-zinc-100 truncate">
-            {item.posDisplayName || item.itemName}
-          </h3>
-          <p className="text-xs text-zinc-500 mt-0.5 tabular-nums">${item.itemPrice.toFixed(2)}</p>
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
+    <div
+      className={cn(
+        'flex min-h-0 flex-1 flex-col overflow-hidden',
+        isTsr ? 'bg-[hsl(var(--pos-bar))]' : 'bg-[hsl(var(--pos-shell))]',
+      )}
+    >
+      {/* Header: [Main Menu] name ⓘ · Re-order · − qty + · Cancel · Done (`qsr_modifier_layout.xml:20-248`) */}
+      <div className={cn('flex shrink-0 items-center gap-[8px] px-[8px]', isTsr ? 'h-[72px]' : 'h-[44px]')}>
+        {!isTsr && (
           <button
             type="button"
-            onClick={() => setQty((q) => Math.max(1, q - 1))}
-            className="w-7 h-7 rounded-full border border-zinc-700 flex items-center justify-center text-zinc-400 hover:bg-white/5 transition-colors"
+            onClick={onCancel}
+            className="flex h-[30px] w-[16%] min-w-[72px] shrink-0 items-center justify-center rounded-[10px] bg-[hsl(var(--pos-primary))] text-[11px] font-medium text-white"
           >
-            <Minus className="w-3.5 h-3.5" />
+            Main Menu
           </button>
-          <span className="w-5 text-center text-sm font-semibold text-zinc-100 tabular-nums">
+        )}
+        <div className="flex min-w-0 flex-1 items-center gap-[4px]">
+          <span className={cn('truncate font-semibold text-white', isTsr ? 'text-[13px]' : 'text-[10px]')}>
+            {item.posDisplayName || item.itemName}
+          </span>
+          <Info className="h-[14px] w-[14px] shrink-0 text-[hsl(var(--pos-text-muted))]" aria-hidden />
+        </div>
+        <button type="button" className={cn(outlineBtn, 'h-[30px] shrink-0 px-[10px]')}>
+          Re-order
+        </button>
+        <div className="flex shrink-0 items-center gap-[4px]">
+          <button
+            type="button"
+            aria-label="Decrease quantity"
+            onClick={() => setQty((q) => Math.max(1, q - 1))}
+            className="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-[hsl(var(--pos-oos-bg))] text-white"
+          >
+            <Minus className="h-4 w-4" />
+          </button>
+          <span className="flex h-[30px] min-w-[30px] items-center justify-center rounded-[5px] border border-[hsl(var(--pos-divider))] text-[12px] tabular-nums text-white">
             {qty}
           </span>
           <button
             type="button"
+            aria-label="Increase quantity"
             onClick={() => setQty((q) => q + 1)}
-            className="w-7 h-7 rounded-full border border-zinc-700 flex items-center justify-center text-zinc-400 hover:bg-white/5 transition-colors"
+            className="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-[hsl(var(--pos-primary))] text-white"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="h-4 w-4" />
           </button>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="px-4 py-2 rounded-lg border border-zinc-600 text-xs font-medium text-zinc-300 hover:bg-white/5 transition-colors"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!canPressDone}
-            onClick={() => {
-              if (!canPressDone) return;
-              onDone(item, selectedOptions, qty);
-            }}
-            title={
-              !canPressDone
-                ? 'Select all required modifier options or use Cancel'
-                : undefined
-            }
-            className={cn(
-              'px-4 py-2 rounded-lg text-xs font-semibold transition-colors',
-              canPressDone
-                ? 'text-white bg-[hsl(var(--pos-primary))] hover:bg-[hsl(var(--pos-primary-hover))]'
-                : 'text-zinc-500 bg-zinc-700 cursor-not-allowed opacity-70',
-            )}
-          >
-            Done
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onCancel}
+          className={cn(outlineBtn, 'h-[30px] shrink-0', isTsr ? 'w-[80px]' : 'w-[70px]')}
+        >
+          {isEditing ? 'Remove' : 'Cancel'}
+        </button>
+        <button
+          type="button"
+          disabled={!canPressDone}
+          onClick={pressDone}
+          title={!canPressDone ? 'Select all required modifier options or use Cancel' : undefined}
+          className={cn(doneBtn, 'h-[30px] shrink-0', isTsr ? 'w-[80px]' : 'w-[65px]')}
+        >
+          Done
+        </button>
       </div>
 
+      {sizeModifier && !sizeIsSelected && (
+        <div className="shrink-0 border-y border-[hsl(var(--pos-panel))] px-3 py-1.5 text-center text-[11px] text-[hsl(var(--pos-text-muted))]">
+          Select a size to unlock the other modifiers
+        </div>
+      )}
+
       {attachedModifiers.length === 0 ? (
-        <div className="flex-1 flex flex-col items-center justify-center gap-3 p-4">
-          <p className="text-zinc-500 text-sm">No modifiers for this item</p>
-          <button
-            type="button"
-            onClick={onCancel}
-            className="px-5 py-2 rounded-lg border border-zinc-600 text-sm text-zinc-300 hover:bg-white/5 transition-colors"
-          >
-            Back
-          </button>
+        <div className="flex flex-1 items-center justify-center p-4 text-[12px] text-[hsl(var(--pos-text-muted))]">
+          No modifiers for this item
+        </div>
+      ) : isTsr ? (
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-[8px] pb-[8px]">
+          {/* Group grid: 162×100px tiles with a category-colour bar; satisfied = #9AA4D9 stroke, open = selected */}
+          <div className={TSR_GRID}>
+            {attachedModifiers.map((mod) => {
+              const isOpen = openRootId === mod.id;
+              const satisfied = subtreeSelectionCount(mod) > 0;
+              return (
+                <button
+                  key={mod.id}
+                  type="button"
+                  onClick={() => setOpenRootId(mod.id)}
+                  className={cn(
+                    `relative ${TSR_MOD_GROUP_TILE} box-border flex items-center overflow-hidden rounded-[5px] border-l-[10px] px-[8px] text-left text-white`,
+                    isOpen
+                      ? POS_SELECTED
+                      : cn(
+                          'bg-[hsl(var(--pos-surface))]',
+                          satisfied && 'shadow-[inset_0_0_0_2px_hsl(var(--pos-tertiary))]',
+                        ),
+                    isLocked(mod) && 'opacity-50',
+                  )}
+                  style={{ borderLeftColor: color }}
+                >
+                  <span className="line-clamp-3 text-[13px] leading-[1.2]">{mod.posDisplayName || mod.modifierName}</span>
+                  {groupMarks(mod, 'text-[hsl(var(--pos-hold))]')}
+                </button>
+              );
+            })}
+          </div>
+          {(() => {
+            const open = attachedModifiers.find((m) => m.id === openRootId);
+            if (!open) return null;
+            return (
+              <div className="mt-[10px] border-t border-[hsl(var(--pos-divider))] pt-[10px]">
+                {isLocked(open) ? (
+                  <p className="text-[11px] text-[hsl(var(--pos-text-muted))]">Select a size first to unlock.</p>
+                ) : (
+                  renderModifierBody(open)
+                )}
+              </div>
+            );
+          })()}
         </div>
       ) : (
-        <>
-          {/* Size prompt banner */}
-          {sizeModifier && !sizeIsSelected && (
-            <div className="px-4 py-2 bg-purple-500/10 border-b border-purple-500/20 text-purple-300 text-xs font-medium text-center shrink-0">
-              Select a size to unlock toppings
-            </div>
-          )}
-
-          {/* Every root modifier: label tile (left) + its own horizontal rows / drill (right), all visible */}
-          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain px-3 py-2">
-            <div className="flex flex-col gap-4 max-w-5xl mx-auto w-full">
-              {attachedModifiers.map((mod) => {
-                const isLocked =
-                  !mod.isSizeModifier && !sizeIsSelected && sizeModifier !== null;
-                return (
-                  <div
-                    key={mod.id}
-                    className="flex flex-row gap-2 sm:gap-3 items-start border-b border-zinc-800/60 pb-4 last:border-0 last:pb-0"
-                  >
-                    <div
-                      className={cn(
-                        `${POS_TILE_FRAME} shrink-0 flex flex-col items-center justify-center gap-0.5 px-2 text-xs font-semibold text-center border pointer-events-none select-none cursor-default`,
-                        isLocked
-                          ? 'border-zinc-800 text-zinc-500 opacity-60'
-                          : 'border-zinc-600 text-zinc-200',
-                      )}
-                      style={{
-                        borderLeftWidth: 4,
-                        // Swapped vs option tiles: stripe is neutral "main", fill carries category accent
-                        borderLeftColor: isLocked ? '#3f3f46' : '#71717a',
-                        background: isLocked
-                          ? 'rgb(9 9 11 / 0.85)'
-                          : `color-mix(in srgb, ${categoryColor} 22%, rgb(39 39 42 / 0.92))`,
-                      }}
-                    >
-                      <span className="line-clamp-3 leading-tight px-0.5">
-                        {mod.posDisplayName || mod.modifierName}
-                      </span>
-                      {mod.isSizeModifier && (
-                        <span
-                          className={cn(
-                            'text-[9px] font-bold uppercase tracking-wider',
-                            isLocked ? 'text-zinc-500' : 'text-purple-400',
-                          )}
-                        >
-                          Size
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex-1 min-w-0 flex flex-col gap-2 pt-0">
-                      {isLocked ? (
-                        <p className="text-xs text-zinc-500">Select a size first to unlock.</p>
-                      ) : (
-                        renderModifierBody(mod)
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-[8px] pb-[8px]">
+          {/* One row per group: group tile on the left, its options (or sub-groups) to the right */}
+          <div className="flex flex-col gap-[8px]">
+            {attachedModifiers.map((mod) => (
+              <div key={mod.id} className="flex items-start gap-[6px]">
+                <div
+                  className={cn(
+                    `relative ${QSR_MOD_TILE} box-border flex shrink-0 items-center overflow-hidden rounded-[5px] px-[6px] text-left text-[12px] leading-[1.2] text-black`,
+                    isLocked(mod) && 'opacity-50',
+                  )}
+                  style={{ backgroundColor: color }}
+                >
+                  <span className="line-clamp-3">{mod.posDisplayName || mod.modifierName}</span>
+                  {groupMarks(mod, 'text-black')}
+                </div>
+                <div className="min-w-0 flex-1">
+                  {isLocked(mod) ? (
+                    <p className="py-3 text-[11px] text-[hsl(var(--pos-text-muted))]">Select a size first to unlock.</p>
+                  ) : (
+                    renderModifierBody(mod)
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
-        </>
+        </div>
       )}
     </div>
   );
