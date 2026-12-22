@@ -20,8 +20,6 @@ export interface ShareFeedbackValue {
   /** targetKey(kind, id) for everything the client has already sent a note about. */
   noted: ReadonlySet<string>;
   openNote: (target: FeedbackTarget) => void;
-  /** Bulk mode: item badges become checkboxes instead of opening a note. */
-  selecting: boolean;
   selectedItemIds: ReadonlySet<number>;
   toggleItem: (item: Item) => void;
 }
@@ -114,38 +112,35 @@ function NoteBadge({
 }
 
 /**
- * Small "!" button for item tiles (absolutely placed in the tile's top-right).
- * In bulk mode it is a checkbox that adds the item to the selection. Renders
- * nothing outside a ShareFeedbackProvider.
+ * Item tile controls: a "!" comment button (top-right) and a selection checkbox
+ * (top-left) for bulk change requests. Renders nothing outside a ShareFeedbackProvider.
  */
 export function ItemNoteBadge({ item }: { item: Item }) {
   const ctx = useShareFeedback();
   if (!ctx) return null;
-  if (ctx.selecting) {
-    const checked = ctx.selectedItemIds.has(item.id);
-    return (
+  const checked = ctx.selectedItemIds.has(item.id);
+  return (
+    <>
       <BadgeButton
         role="checkbox"
         checked={checked}
         label={`Select ${itemLabel(item)}`}
         onPress={() => ctx.toggleItem(item)}
         className={cn(
-          'absolute right-1 top-1 rounded-[var(--aio-r-1)]',
-          checked ? 'border-amber-500 bg-amber-400 text-black' : 'border-amber-400 bg-black/40 text-transparent',
+          'absolute left-1 top-1 h-[18px] w-[18px] rounded-[var(--aio-r-1)] border-2 shadow-sm',
+          checked ? 'border-amber-500 bg-amber-400 text-black' : 'border-neutral-500 bg-white text-transparent',
         )}
       >
-        <Check className="h-3.5 w-3.5" />
+        <Check className="h-3.5 w-3.5" strokeWidth={3} />
       </BadgeButton>
-    );
-  }
-  return (
-    <NoteBadge
-      ctx={ctx}
-      label="Leave feedback on this item"
-      noted={ctx.noted.has(targetKey('item', item.id))}
-      target={() => itemsTarget(lookup(), [item])}
-      className="absolute right-1 top-1"
-    />
+      <NoteBadge
+        ctx={ctx}
+        label="Leave feedback on this item"
+        noted={ctx.noted.has(targetKey('item', item.id))}
+        target={() => itemsTarget(lookup(), [item])}
+        className="absolute right-1 top-1"
+      />
+    </>
   );
 }
 

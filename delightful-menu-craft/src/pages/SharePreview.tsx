@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import aioMark from '@/assets/aio-mark.svg';
 import { useParams } from 'react-router-dom';
-import { ListChecks, Loader2, MessageSquare } from 'lucide-react';
+import { Loader2, MessageSquare } from 'lucide-react';
 import { toast } from 'sonner';
 import { useMenuStore } from '@/store/menuStore';
 import { getSharedSnapshot, addFeedback, uploadFeedbackImage, type SharedSnapshot } from '@/lib/shares';
@@ -37,7 +37,6 @@ export default function SharePreview() {
   const [noteFiles, setNoteFiles] = useState<File[]>([]);
   const [generalText, setGeneralText] = useState('');
   const [generalFiles, setGeneralFiles] = useState<File[]>([]);
-  const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [panelOpen, setPanelOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -77,7 +76,6 @@ export default function SharePreview() {
         setNoteFiles([]);
         setNoteTarget(target);
       },
-      selecting,
       selectedItemIds: selectedIds,
       toggleItem: (item: Item) =>
         setSelectedIds((prev) => {
@@ -86,13 +84,8 @@ export default function SharePreview() {
           return next;
         }),
     }),
-    [noted, selecting, selectedIds],
+    [noted, selectedIds],
   );
-
-  const setSelectMode = (on: boolean) => {
-    setSelecting(on);
-    setSelectedIds(new Set());
-  };
 
   const requestBulkChange = () => {
     const menu = useMenuStore.getState();
@@ -146,7 +139,7 @@ export default function SharePreview() {
         for (const id of noteTarget.ids) next.add(targetKey(noteTarget.kind, id));
         return next;
       });
-      if (noteTarget.kind === 'item' && noteTarget.ids.length > 1) setSelectMode(false);
+      if (noteTarget.kind === 'item' && noteTarget.ids.length > 1) setSelectedIds(new Set());
       setNoteTarget(null);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not send note');
@@ -200,7 +193,7 @@ export default function SharePreview() {
           <div className="min-w-0">
             <h1 className="truncate text-sm font-semibold">{shared.workspaceName}</h1>
             <p className="truncate text-xs text-muted-foreground">
-              Preview — view only · Link expires {expires}
+              Tap ! to comment on an item, or tick several items to request one change for all. Link expires {expires}
             </p>
           </div>
         </div>
@@ -223,15 +216,6 @@ export default function SharePreview() {
           ))}
         </div>
         <div className="flex items-center gap-2 justify-self-end">
-          <Button
-            size="sm"
-            variant={selecting ? 'default' : 'outline'}
-            aria-pressed={selecting}
-            onClick={() => setSelectMode(!selecting)}
-          >
-            <ListChecks className="mr-1.5 h-4 w-4" />
-            {selecting ? 'Done selecting' : 'Select items'}
-          </Button>
           <Button size="sm" variant="outline" onClick={() => setPanelOpen(true)}>
             <MessageSquare className="mr-1.5 h-4 w-4" />
             Feedback{sent.length > 0 ? ` (${sent.length})` : ''}
@@ -245,21 +229,17 @@ export default function SharePreview() {
         </div>
       </ShareFeedbackProvider>
 
-      {selecting && (
+      {selectedIds.size > 0 && (
         <div
           role="region"
           aria-label="Selected items"
           className="flex flex-wrap items-center justify-center gap-3 border-t border-border bg-card px-4 py-3 text-sm"
         >
-          {selectedIds.size === 0 ? (
-            <span className="text-muted-foreground">Tick items to request one change for all of them.</span>
-          ) : (
-            <span className="font-medium">{selectedIds.size} selected</span>
-          )}
-          <Button size="sm" disabled={selectedIds.size === 0} onClick={requestBulkChange}>
+          <span className="font-medium">{selectedIds.size} selected</span>
+          <Button size="sm" onClick={requestBulkChange}>
             Request change
           </Button>
-          <Button size="sm" variant="outline" disabled={selectedIds.size === 0} onClick={() => setSelectedIds(new Set())}>
+          <Button size="sm" variant="outline" onClick={() => setSelectedIds(new Set())}>
             Clear
           </Button>
         </div>
