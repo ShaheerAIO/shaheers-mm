@@ -307,7 +307,7 @@ export function KioskCustomizeScreen({
 
   const optionBadge = (mod: Modifier, o: OptionRow) =>
     o.option && (
-      <OptionNoteBadge option={o.option} modifier={mod} className="absolute right-0 top-1/2 -translate-y-1/2" />
+      <OptionNoteBadge option={o.option} modifier={mod} tone="light" className="ml-2" />
     );
 
   const checkboxRow = (mod: Modifier, o: OptionRow) => {
@@ -342,9 +342,10 @@ export function KioskCustomizeScreen({
             </button>
           )}
         </div>
-        <div style={{ width: '15.5%' }} />
+        <div className="flex items-center" style={{ width: '15.5%' }}>
+          {optionBadge(mod, o)}
+        </div>
         {selected && removeLink(() => removeOption(mod.id, o.modifierOptionId))}
-        {optionBadge(mod, o)}
       </div>
     );
   };
@@ -374,9 +375,9 @@ export function KioskCustomizeScreen({
             onClick={() => incrementOption(mod, o.modifierOptionId, perOption)}
             label={`More ${optionName(o)}`}
           />
+          {optionBadge(mod, o)}
         </div>
         {count > 0 && removeLink(() => setOptions(mod.id, current.filter((id) => id !== o.modifierOptionId)))}
-        {optionBadge(mod, o)}
       </div>
     );
   };
@@ -422,13 +423,13 @@ export function KioskCustomizeScreen({
     return (
       <div key={o.modifierOptionId} className="relative flex items-center" style={{ height: dp(43) }}>
         {nameAndPrice(o, o.maxLimit ? `$${kioskMoney(o.maxLimit)}` : null, false)}
-        <div style={{ width: '20.6%', height: '100%' }}>
+        <div className="flex items-center" style={{ width: '20.6%', height: '100%' }}>
           {open
             ? sideIcons(chosen, (side) => inStock(o) && tapPizzaSide(mod, o.modifierOptionId, side), chosen !== undefined || full)
             : wholeIconButton(() => inStock(o) && expand(key), full, `Choose a side for ${optionName(o)}`)}
+          {optionBadge(mod, o)}
         </div>
         {chosen !== undefined && removeLink(() => removePizza(mod, o.modifierOptionId))}
-        {optionBadge(mod, o)}
       </div>
     );
   };
@@ -454,7 +455,7 @@ export function KioskCustomizeScreen({
           {!inStock(o) && ' (Out of Stock)'}
           {o.maxLimit ? ` $${kioskMoney(o.maxLimit)}` : ''}
         </button>
-        {o.option && <OptionNoteBadge option={o.option} modifier={mod} className="absolute -right-2 -top-2" />}
+        {o.option && <OptionNoteBadge option={o.option} modifier={mod} tone="light" className="absolute -right-2 -top-2" />}
       </div>
     );
   };
@@ -469,7 +470,7 @@ export function KioskCustomizeScreen({
       <div key={child.id} style={{ margin: dp(6) }}>
         <div className="flex items-center" style={{ gap: dp(8) }}>
           <span>{child.modifierName}</span>
-          <ModifierNoteBadge modifier={child} />
+          <ModifierNoteBadge modifier={child} tone="light" />
         </div>
         <div className="flex flex-wrap" style={{ margin: `0 ${dp(8)}` }}>
           {getOptions(child.id).map((o) =>
@@ -494,7 +495,7 @@ export function KioskCustomizeScreen({
         <div className="relative flex items-center" style={{ minHeight: dp(43) }}>
           <div className="flex min-w-0 items-center" style={{ width: '53.4%', gap: dp(8) }}>
             <span className="truncate">{child.modifierName}</span>
-            <ModifierNoteBadge modifier={child} />
+            <ModifierNoteBadge modifier={child} tone="light" />
           </div>
           <div style={{ width: '20.6%', height: dp(43) }}>
             {open
@@ -564,7 +565,7 @@ export function KioskCustomizeScreen({
           <div className="min-w-0">
             <div className="flex items-center" style={{ gap: dp(8), fontWeight: 500, color: K.dullBlack }}>
               <span className="truncate">{[mod.prefix, mod.modifierName].filter(Boolean).join(' ')}</span>
-              <ModifierNoteBadge modifier={mod} />
+              <ModifierNoteBadge modifier={mod} tone="light" />
             </div>
             <div style={{ color: K.helper }}>{helperText(mod)}</div>
           </div>

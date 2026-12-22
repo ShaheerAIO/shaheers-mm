@@ -81,13 +81,18 @@ function BadgeButton({
   );
 }
 
+/** `light` is for the light kiosk screens; the default suits the dark POS. */
+export type BadgeTone = 'dark' | 'light';
+
 function NoteBadge({
   ctx,
   label,
   noted,
   target,
   className,
+  tone = 'dark',
 }: {
+  tone?: BadgeTone;
   ctx: ShareFeedbackValue;
   label: string;
   noted: boolean;
@@ -100,9 +105,13 @@ function NoteBadge({
       onPress={() => ctx.openNote(target())}
       className={cn(
         'rounded-full',
-        noted
-          ? 'border-amber-500 bg-amber-400 text-black'
-          : 'border-amber-400 bg-black/40 text-amber-400 hover:bg-amber-400/20',
+        tone === 'light'
+          ? noted
+            ? 'border-[#ED7C69] bg-[#ED7C69] text-white'
+            : 'border-[#ED7C69] bg-white text-[#ED7C69] shadow-sm hover:bg-[#ED7C69]/10'
+          : noted
+            ? 'border-amber-500 bg-amber-400 text-black'
+            : 'border-amber-400 bg-black/40 text-amber-400 hover:bg-amber-400/20',
         className,
       )}
     >
@@ -115,7 +124,7 @@ function NoteBadge({
  * Item tile controls: a "!" comment button (top-right) and a selection checkbox
  * (top-left) for bulk change requests. Renders nothing outside a ShareFeedbackProvider.
  */
-export function ItemNoteBadge({ item }: { item: Item }) {
+export function ItemNoteBadge({ item, tone }: { item: Item; tone?: BadgeTone }) {
   const ctx = useShareFeedback();
   if (!ctx) return null;
   const checked = ctx.selectedItemIds.has(item.id);
@@ -138,6 +147,7 @@ export function ItemNoteBadge({ item }: { item: Item }) {
         label="Leave feedback on this item"
         noted={ctx.noted.has(targetKey('item', item.id))}
         target={() => itemsTarget(lookup(), [item])}
+        tone={tone}
         className="absolute right-1 top-1"
       />
     </>
@@ -145,7 +155,7 @@ export function ItemNoteBadge({ item }: { item: Item }) {
 }
 
 /** Feedback button for a category. Inline; position it with `className`. Renders nothing outside a provider. */
-export function CategoryNoteBadge({ category, className }: { category: Category; className?: string }) {
+export function CategoryNoteBadge({ category, className, tone }: { category: Category; className?: string; tone?: BadgeTone }) {
   const ctx = useShareFeedback();
   if (!ctx) return null;
   return (
@@ -154,13 +164,14 @@ export function CategoryNoteBadge({ category, className }: { category: Category;
       label={`Leave feedback on ${categoryLabel(category)}`}
       noted={ctx.noted.has(targetKey('category', category.id))}
       target={() => categoryTarget(lookup(), category)}
+      tone={tone}
       className={className}
     />
   );
 }
 
 /** Feedback button for a modifier (group). Inline; position it with `className`. Renders nothing outside a provider. */
-export function ModifierNoteBadge({ modifier, className }: { modifier: Modifier; className?: string }) {
+export function ModifierNoteBadge({ modifier, className, tone }: { modifier: Modifier; className?: string; tone?: BadgeTone }) {
   const ctx = useShareFeedback();
   if (!ctx) return null;
   return (
@@ -169,6 +180,7 @@ export function ModifierNoteBadge({ modifier, className }: { modifier: Modifier;
       label={`Leave feedback on ${modifierLabel(modifier)}`}
       noted={ctx.noted.has(targetKey('modifier', modifier.id))}
       target={() => modifierTarget(lookup(), modifier)}
+      tone={tone}
       className={className}
     />
   );
@@ -182,10 +194,12 @@ export function OptionNoteBadge({
   option,
   modifier,
   className,
+  tone,
 }: {
   option: ModifierOption;
   modifier?: Modifier;
   className?: string;
+  tone?: BadgeTone;
 }) {
   const ctx = useShareFeedback();
   if (!ctx) return null;
@@ -195,6 +209,7 @@ export function OptionNoteBadge({
       label={`Leave feedback on ${optionLabel(option)}`}
       noted={ctx.noted.has(targetKey('option', option.id))}
       target={() => optionTarget(lookup(), option, modifier)}
+      tone={tone}
       className={className}
     />
   );
