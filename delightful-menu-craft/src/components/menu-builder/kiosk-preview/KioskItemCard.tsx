@@ -66,7 +66,7 @@ export function KioskItemCard({ item, hidePrice, onClick }: KioskItemCardProps) 
           </span>
         )}
       </button>
-      <ItemNoteBadge item={item} />
+      <ItemNoteBadge item={item} tone="light" />
     </div>
   );
 }

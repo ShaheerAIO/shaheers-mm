@@ -259,7 +259,7 @@ export function KioskMenuScreen({
                 style={{ paddingLeft: dp(10), paddingTop: dp(15), fontSize: dp(18), fontWeight: 500, gap: dp(8) }}
               >
                 <span className="truncate">{s.name}</span>
-                <CategoryNoteBadge category={s.category} />
+                <CategoryNoteBadge category={s.category} tone="light" />
               </h2>
               <div className="grid grid-cols-4">
                 {s.items.map((item) => (

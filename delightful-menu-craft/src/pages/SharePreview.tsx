@@ -192,7 +192,7 @@ export default function SharePreview() {
           <img src={aioMark} alt="AIO" className="h-6 w-auto" />
           <div className="min-w-0">
             <h1 className="truncate text-sm font-semibold">{shared.workspaceName}</h1>
-            <p className="truncate text-xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               Tap ! to comment on an item, or tick several items to request one change for all. Link expires {expires}
             </p>
           </div>

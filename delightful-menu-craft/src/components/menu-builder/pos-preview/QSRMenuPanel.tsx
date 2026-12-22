@@ -116,7 +116,7 @@ function ItemTile({ item, color, onClick }: { item: Item; color: string; onClick
       disabled={isUnavailable}
       className={cn(
         // 101×49dp, margins end 9 / top 3 / bottom 4, Poppins Regular 11sp up to 3 lines, top-left.
-        `relative ${QSR_ITEM_TILE} mb-[4px] mr-[9px] mt-[3px] box-border flex shrink-0 items-start overflow-hidden rounded-[5px] px-[5px] py-[3px] text-left transition-transform active:scale-[0.96]`,
+        `relative ${QSR_ITEM_TILE} mb-[4px] mr-[9px] mt-[3px] box-border flex shrink-0 items-start overflow-hidden rounded-[5px] px-[5px] pb-[3px] pt-[23px] text-left transition-transform active:scale-[0.96]`,
         isUnavailable ? POS_OUT_OF_STOCK : 'text-white',
       )}
       style={isUnavailable ? undefined : { backgroundColor: posTint(color, 30) }}
