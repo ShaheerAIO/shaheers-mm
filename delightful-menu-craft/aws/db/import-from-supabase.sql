@@ -103,7 +103,7 @@ select 'ops-menu-manager/feedback/' || i.key, i.share_id, i.created_at
 insert into public.share_feedback (
   id, share_id, workspace_id, item_id, item_name, menu_name, client_name, note,
   created_at, resolved_at, resolved_by,
-  target_kind, target_ids, target_labels, context, image_keys
+  target_kind, target_ids, target_labels, context, image_keys, source
 )
 overriding system value
 select f.id, f.share_id, f.workspace_id, f.item_id, f.item_name, f.menu_name, f.client_name, f.note,
@@ -113,7 +113,8 @@ select f.id, f.share_id, f.workspace_id, f.item_id, f.item_name, f.menu_name, f.
        coalesce(f.target_labels, case when f.item_id is null then '{}'::text[] else array[coalesce(f.item_name, '')] end),
        f.context,
        array(select 'ops-menu-manager/feedback/' || k
-               from unnest(coalesce(f.image_keys, '{}'::text[])) with ordinality u(k, n) order by n)
+               from unnest(coalesce(f.image_keys, '{}'::text[])) with ordinality u(k, n) order by n),
+       f.source
   from supabase_export.share_feedback f
   left join user_map rb on rb.old_id = f.resolved_by;
 

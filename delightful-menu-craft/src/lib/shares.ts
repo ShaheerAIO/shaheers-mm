@@ -1,4 +1,4 @@
-import { backend, type FeedbackTargetKind, type ShareFeedbackRow, type ShareRow } from '@/lib/backend';
+import { backend, type FeedbackSource, type FeedbackTargetKind, type ShareFeedbackRow, type ShareRow } from '@/lib/backend';
 import { checkFeedbackImage } from '@/lib/feedbackImages';
 
 // Client preview links. The team (signed in) mints a frozen snapshot of a
@@ -34,6 +34,8 @@ export interface ShareFeedback {
   /** Where the target sat when the note was left. */
   context: string | null;
   imageUrls: string[];
+  /** Null on notes left before the screen was recorded. */
+  source: FeedbackSource | null;
 }
 
 export interface SharedSnapshot {
@@ -69,6 +71,7 @@ const toFeedback = (r: ShareFeedbackRow): ShareFeedback => ({
   targetLabels: r.target_labels,
   context: r.context,
   imageUrls: r.image_urls,
+  source: r.source,
 });
 
 export function shareUrl(token: string): string {
@@ -115,6 +118,7 @@ export async function addFeedback(
     clientName?: string;
     note: string;
     imageKeys?: string[];
+    source: FeedbackSource;
   },
 ): Promise<void> {
   const singleItem = f.kind === 'item' && f.ids.length === 1;
@@ -129,6 +133,7 @@ export async function addFeedback(
     targetLabels: f.labels,
     context: f.context,
     imageKeys: f.imageKeys ?? [],
+    source: f.source,
   });
 }
 

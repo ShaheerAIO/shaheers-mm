@@ -16,10 +16,14 @@ import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { cn } from '@/lib/utils';
+import type { FeedbackSource } from '@/lib/backend';
 import type { Item } from '@/types/menu';
 
 type LoadState = 'loading' | 'invalid' | 'error' | 'ready';
 interface SentNote { label: string; note: string; images: number }
+
+/** The two preview screens; a note records which one it came from. */
+type Screen = 'pos' | 'kiosk';
 
 const NAME_KEY = 'share-feedback-name';
 /** The server's limit on targets per note. */
@@ -29,15 +33,17 @@ export default function SharePreview() {
   const { token = '' } = useParams();
   const [state, setState] = useState<LoadState>('loading');
   const [shared, setShared] = useState<SharedSnapshot | null>(null);
-  const [mode, setMode] = useState<'pos' | 'kiosk'>('pos');
+  const [mode, setMode] = useState<Screen>('pos');
   const [noted, setNoted] = useState<Set<string>>(new Set());
   const [sent, setSent] = useState<SentNote[]>([]);
   const [noteTarget, setNoteTarget] = useState<FeedbackTarget | null>(null);
+  const [noteSource, setNoteSource] = useState<FeedbackSource>('pos');
   const [noteText, setNoteText] = useState('');
   const [noteFiles, setNoteFiles] = useState<File[]>([]);
   const [generalText, setGeneralText] = useState('');
   const [generalFiles, setGeneralFiles] = useState<File[]>([]);
-  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  /** Ticked item id -> the screen it was ticked on. */
+  const [selected, setSelected] = useState<Map<number, Screen>>(new Map());
   const [panelOpen, setPanelOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [clientName, setClientName] = useState(() => localStorage.getItem(NAME_KEY) ?? '');
@@ -68,33 +74,38 @@ export default function SharePreview() {
     };
   }, [token]);
 
+  const openNote = (target: FeedbackTarget, source: FeedbackSource) => {
+    setNoteText('');
+    setNoteFiles([]);
+    setNoteSource(source);
+    setNoteTarget(target);
+  };
+
   const contextValue = useMemo<ShareFeedbackValue>(
     () => ({
       noted,
-      openNote: (target) => {
-        setNoteText('');
-        setNoteFiles([]);
-        setNoteTarget(target);
-      },
-      selectedItemIds: selectedIds,
+      openNote: (target) => openNote(target, mode),
+      selectedItemIds: new Set(selected.keys()),
       toggleItem: (item: Item) =>
-        setSelectedIds((prev) => {
-          const next = new Set(prev);
-          if (!next.delete(item.id)) next.add(item.id);
+        setSelected((prev) => {
+          const next = new Map(prev);
+          if (!next.delete(item.id)) next.set(item.id, mode);
           return next;
         }),
     }),
-    [noted, selectedIds],
+    [noted, selected, mode],
   );
 
   const requestBulkChange = () => {
     const menu = useMenuStore.getState();
-    const picked = menu.items.filter((i) => selectedIds.has(i.id));
+    const picked = menu.items.filter((i) => selected.has(i.id));
     if (picked.length > MAX_BULK_ITEMS) {
       toast.error(`Select up to ${MAX_BULK_ITEMS} items at a time.`);
       return;
     }
-    if (picked.length) contextValue.openNote(itemsTarget(menu, picked));
+    if (!picked.length) return;
+    const screens = new Set(picked.map((i) => selected.get(i.id) ?? mode));
+    openNote(itemsTarget(menu, picked), screens.size > 1 ? 'both' : [...screens][0]);
   };
 
   const updateName = (v: string) => {
@@ -108,7 +119,7 @@ export default function SharePreview() {
   };
 
   /** Uploads the images, then sends one note. Throws with a readable message. */
-  const send = async (target: FeedbackTarget, note: string, files: File[]) => {
+  const send = async (target: FeedbackTarget, source: FeedbackSource, note: string, files: File[]) => {
     const imageKeys: string[] = [];
     for (const file of files) {
       let key = uploadedKeys.current.get(file);
@@ -124,6 +135,7 @@ export default function SharePreview() {
       clientName: clientName.trim() || undefined,
       note,
       imageKeys,
+      source,
     });
     setSent((prev) => [...prev, { label: targetTitle(target.kind, target.labels), note, images: files.length }]);
   };
@@ -132,14 +144,14 @@ export default function SharePreview() {
     if (!noteTarget || !noteText.trim()) return;
     setBusy(true);
     try {
-      await send(noteTarget, noteText.trim(), noteFiles);
+      await send(noteTarget, noteSource, noteText.trim(), noteFiles);
       toast.success('Note sent');
       setNoted((prev) => {
         const next = new Set(prev);
         for (const id of noteTarget.ids) next.add(targetKey(noteTarget.kind, id));
         return next;
       });
-      if (noteTarget.kind === 'item' && noteTarget.ids.length > 1) setSelectedIds(new Set());
+      if (noteTarget.kind === 'item' && noteTarget.ids.length > 1) setSelected(new Map());
       setNoteTarget(null);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not send note');
@@ -152,7 +164,7 @@ export default function SharePreview() {
     if (!generalText.trim()) return;
     setBusy(true);
     try {
-      await send({ kind: 'general', ids: [], labels: [], context: null }, generalText.trim(), generalFiles);
+      await send({ kind: 'general', ids: [], labels: [], context: null }, mode, generalText.trim(), generalFiles);
       toast.success('Feedback sent');
       setGeneralText('');
       setGeneralFiles([]);
@@ -229,17 +241,17 @@ export default function SharePreview() {
         </div>
       </ShareFeedbackProvider>
 
-      {selectedIds.size > 0 && (
+      {selected.size > 0 && (
         <div
           role="region"
           aria-label="Selected items"
           className="flex flex-wrap items-center justify-center gap-3 border-t border-border bg-card px-4 py-3 text-sm"
         >
-          <span className="font-medium">{selectedIds.size} selected</span>
+          <span className="font-medium">{selected.size} selected</span>
           <Button size="sm" onClick={requestBulkChange}>
             Request change
           </Button>
-          <Button size="sm" variant="outline" onClick={() => setSelectedIds(new Set())}>
+          <Button size="sm" variant="outline" onClick={() => setSelected(new Map())}>
             Clear
           </Button>
         </div>

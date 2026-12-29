@@ -5,7 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useWorkspaceSession } from '@/lib/workspaceSync';
 import { listFeedback, listShares, setFeedbackResolved, type ShareFeedback, type WorkspaceShare } from '@/lib/shares';
 import { useMenuStore } from '@/store/menuStore';
-import type { FeedbackTargetKind } from '@/lib/backend';
+import type { FeedbackSource, FeedbackTargetKind } from '@/lib/backend';
 import { KIND_LABEL, describeTarget, targetSummary, type MenuLookup } from '@/lib/feedbackTargets';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -25,6 +25,8 @@ const NOTE_GROUPS: { title: string; kinds: FeedbackTargetKind[] }[] = [
   { title: 'Modifier notes', kinds: ['modifier', 'option'] },
   { title: 'General notes', kinds: ['general'] },
 ];
+
+const SOURCE_LABEL: Record<FeedbackSource, string> = { pos: 'POS', kiosk: 'KIOSK', both: 'Both' };
 
 const isHttpUrl = (u: string) => /^https?:\/\//i.test(u);
 
@@ -95,6 +97,11 @@ function NoteRow({
           </div>
         )}
         <div className="text-[12px] text-ink-muted mt-0.5">
+          {f.source && (
+            <span className="mr-2 rounded-[var(--aio-r-chip)] bg-surface-3 px-2 font-medium text-ink-2">
+              {SOURCE_LABEL[f.source]}
+            </span>
+          )}
           {f.clientName ?? 'Anonymous'} · {fmtTime(f.createdAt)}
         </div>
       </div>

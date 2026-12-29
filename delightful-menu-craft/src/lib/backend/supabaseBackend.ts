@@ -18,7 +18,7 @@ const META_COLS = 'id, name, version, updated_at, updated_by, created_by, locked
 const SHARE_COLS = 'id, token, workspace_id, workspace_name, created_at, expires_at, revoked_at';
 const FEEDBACK_COLS =
   'id, share_id, workspace_id, item_id, item_name, menu_name, client_name, note, created_at, resolved_at, ' +
-  'target_kind, target_ids, target_labels, context, image_keys';
+  'target_kind, target_ids, target_labels, context, image_keys, source';
 /** Storage bucket for client feedback images (see supabase/schema.sql). */
 const FEEDBACK_IMAGE_BUCKET = 'share-feedback';
 const feedbackImageUrl = (key: string) =>
@@ -286,6 +286,7 @@ export const supabaseBackend: Backend = {
       p_target_labels: f.targetLabels ?? null,
       p_context: f.context ?? null,
       p_image_keys: f.imageKeys ?? null,
+      p_source: f.source ?? null,
     });
     if (error) throw new Error(error.message);
   },

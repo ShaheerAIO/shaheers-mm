@@ -66,6 +66,9 @@ export interface SharedSnapshotRow {
 /** What a feedback note is about. `general` has no target ids. */
 export type FeedbackTargetKind = 'item' | 'category' | 'modifier' | 'option' | 'general';
 
+/** Preview screen a note came from; `both` = a bulk request picked on both. */
+export type FeedbackSource = 'pos' | 'kiosk' | 'both';
+
 export interface ShareFeedbackRow {
   id: number;
   share_id: string;
@@ -87,6 +90,8 @@ export interface ShareFeedbackRow {
   image_keys: string[];
   /** Public URLs for image_keys, built by the backend. */
   image_urls: string[];
+  /** Null on notes left before the screen was recorded. */
+  source: FeedbackSource | null;
 }
 
 export interface NewShareFeedback {
@@ -103,6 +108,7 @@ export interface NewShareFeedback {
   context?: string | null;
   /** Keys from uploadShareFeedbackImage on the same link; at most 5. */
   imageKeys?: string[];
+  source?: FeedbackSource;
 }
 
 export interface UploadedFeedbackImage {

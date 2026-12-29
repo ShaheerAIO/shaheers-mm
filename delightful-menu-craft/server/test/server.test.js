@@ -350,7 +350,7 @@ describe('API against Postgres', { skip: !OWNER_URL && 'TEST_DATABASE_URL is not
     const salty = feedback.json.find((f) => f.note === 'Too salty');
     assert.deepEqual(Object.keys(salty).sort(), [
       'client_name', 'context', 'created_at', 'id', 'image_keys', 'image_urls', 'item_id', 'item_name', 'menu_name',
-      'note', 'resolved_at', 'share_id', 'target_ids', 'target_kind', 'target_labels', 'workspace_id']);
+      'note', 'resolved_at', 'share_id', 'source', 'target_ids', 'target_kind', 'target_labels', 'workspace_id']);
     assert.equal(salty.item_id, 9007199254740991);
     assert.equal(salty.target_kind, 'item');
     assert.deepEqual(salty.target_ids, [9007199254740991]);
@@ -418,7 +418,7 @@ describe('API against Postgres', { skip: !OWNER_URL && 'TEST_DATABASE_URL is not
     const post = (body) => app.call('POST', `/api/share/${share.token}/feedback`, { body });
     assert.equal((await post({
       note: 'Raise $1', targetKind: 'item', targetIds: [1, 2, 3], targetLabels: ['A', 'B', 'C'],
-      context: 'Burgers · Lunch', menuName: 'Lunch',
+      context: 'Burgers · Lunch', menuName: 'Lunch', source: 'both',
     })).status, 204);
     assert.equal((await post({ note: 'Drop it', targetKind: 'modifier', targetIds: [8], targetLabels: ['Sauce'], context: 'Used by A' })).status, 204);
     assert.equal((await post({ note: 'No targets', targetKind: 'category', targetIds: [] })).status, 400);
@@ -431,6 +431,9 @@ describe('API against Postgres', { skip: !OWNER_URL && 'TEST_DATABASE_URL is not
     assert.deepEqual(bulk.target_labels, ['A', 'B', 'C']);
     assert.equal(bulk.item_id, null);
     assert.equal(bulk.context, 'Burgers · Lunch');
+    assert.equal(bulk.source, 'both');
+    assert.equal((await post({ note: 'x', source: 'web' })).status, 400);
+    assert.equal((await post({ note: 'x', source: 3 })).status, 400);
     const mod = list.find((f) => f.note === 'Drop it');
     assert.equal(mod.target_kind, 'modifier');
     assert.deepEqual(mod.target_ids, [8]);

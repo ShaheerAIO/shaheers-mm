@@ -600,7 +600,10 @@ alter table public.share_feedback
   add column if not exists target_ids    bigint[] not null default '{}',
   add column if not exists target_labels text[]   not null default '{}',
   add column if not exists context       text,
-  add column if not exists image_keys    text[]   not null default '{}';
+  add column if not exists image_keys    text[]   not null default '{}',
+  -- Preview screen the note came from; 'both' = a bulk request picked on both.
+  -- Null on notes left before this was recorded.
+  add column if not exists source        text;
 update public.share_feedback
    set target_kind   = case when item_id is null then 'general' else 'item' end,
        target_ids    = case when item_id is null then '{}'::bigint[] else array[item_id] end,
@@ -615,6 +618,12 @@ begin
                     and conname = 'share_feedback_target_kind_check') then
     alter table public.share_feedback add constraint share_feedback_target_kind_check
       check (target_kind in ('item', 'category', 'modifier', 'option', 'general'));
+  end if;
+  if not exists (select 1 from pg_constraint
+                  where conrelid = 'public.share_feedback'::regclass
+                    and conname = 'share_feedback_source_check') then
+    alter table public.share_feedback add constraint share_feedback_source_check
+      check (source in ('pos', 'kiosk', 'both'));
   end if;
 end;
 $$;
@@ -743,6 +752,7 @@ $$;
 -- general), which keeps six-argument callers working. Images: up to 5 keys, each
 -- one add_share_feedback_image recorded for this same share.
 drop function if exists public.add_share_feedback(text, bigint, text, text, text, text);
+drop function if exists public.add_share_feedback(text, bigint, text, text, text, text, text, bigint[], text[], text, text[]);
 create or replace function public.add_share_feedback(
   p_token         text,
   p_item_id       bigint,
@@ -754,7 +764,8 @@ create or replace function public.add_share_feedback(
   p_target_ids    bigint[] default null,
   p_target_labels text[]   default null,
   p_context       text     default null,
-  p_image_keys    text[]   default null
+  p_image_keys    text[]   default null,
+  p_source        text     default null
 )
 returns void
 language plpgsql
@@ -792,6 +803,9 @@ begin
   if v_kind not in ('item', 'category', 'modifier', 'option', 'general') then
     raise exception 'unknown target kind' using errcode = '22023';
   end if;
+  if p_source not in ('pos', 'kiosk', 'both') then
+    raise exception 'unknown source' using errcode = '22023';
+  end if;
   if array_position(v_ids, null) is not null or array_position(v_labels, null) is not null
      or array_position(v_images, null) is not null then
     raise exception 'targets and images cannot contain nulls' using errcode = '22023';
@@ -827,7 +841,7 @@ begin
 
   insert into public.share_feedback (
     share_id, workspace_id, item_id, item_name, menu_name, client_name, note,
-    target_kind, target_ids, target_labels, context, image_keys
+    target_kind, target_ids, target_labels, context, image_keys, source
   )
   values (
     v_share.id,
@@ -841,7 +855,8 @@ begin
     v_ids,
     v_labels,
     nullif(left(btrim(p_context), 1000), ''),
-    v_images
+    v_images,
+    p_source
   );
 end;
 $$;
@@ -907,7 +922,8 @@ create or replace function public.list_share_feedback(p_caller uuid, p_workspace
 returns table (
   id bigint, share_id uuid, workspace_id uuid, item_id bigint, item_name text, menu_name text,
   client_name text, note text, created_at timestamptz, resolved_at timestamptz,
-  target_kind text, target_ids bigint[], target_labels text[], context text, image_keys text[]
+  target_kind text, target_ids bigint[], target_labels text[], context text, image_keys text[],
+  source text
 )
 language plpgsql
 stable
@@ -920,7 +936,7 @@ begin
   return query
     select f.id, f.share_id, f.workspace_id, f.item_id, f.item_name, f.menu_name,
            f.client_name, f.note, f.created_at, f.resolved_at,
-           f.target_kind, f.target_ids, f.target_labels, f.context, f.image_keys
+           f.target_kind, f.target_ids, f.target_labels, f.context, f.image_keys, f.source
       from public.share_feedback f
      where f.workspace_id = p_workspace
      order by f.created_at desc;
@@ -986,7 +1002,7 @@ grant execute on function
   public.list_workspace_shares(uuid, uuid),
   public.revoke_workspace_share(uuid, uuid),
   public.get_workspace_share(text),
-  public.add_share_feedback(text, bigint, text, text, text, text, text, bigint[], text[], text, text[]),
+  public.add_share_feedback(text, bigint, text, text, text, text, text, bigint[], text[], text, text[], text),
   public.add_share_feedback_image(text, text),
   public.remove_share_feedback_image(text, text),
   public.list_share_feedback(uuid, uuid),

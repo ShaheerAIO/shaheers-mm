@@ -116,9 +116,10 @@ export function pgBackend(db: PGlite, user: TestUser) {
     getSharedSnapshot: async (token) =>
       (await rows<SharedSnapshotRow>('select * from get_workspace_share($1)', [token]))[0] ?? null,
     addShareFeedback: (token, f) =>
-      call('select add_share_feedback($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)', [
+      call('select add_share_feedback($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)', [
         token, f.itemId, f.itemName, f.menuName, f.clientName, f.note,
         f.targetKind ?? null, f.targetIds ?? null, f.targetLabels ?? null, f.context ?? null, f.imageKeys ?? null,
+        f.source ?? null,
       ]),
     uploadShareFeedbackImage: async (token) => {
       const key = (await rows<{ k: string }>(`select add_share_feedback_image($1, 'png') as k`, [token]))[0].k;

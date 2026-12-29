@@ -69,7 +69,8 @@ create table supabase_export.share_feedback (
   target_ids    bigint[],
   target_labels text[],
   context       text,
-  image_keys    text[]
+  image_keys    text[],
+  source        text
 );
 
 create table supabase_export.share_feedback_images (

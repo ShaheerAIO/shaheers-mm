@@ -52,12 +52,12 @@ before(async () => {
        now() - interval '1 day', now() + interval '9 days', null);
     insert into supabase_export.share_feedback values
       (7, '${SHARE1}', '${WS1}', 9007199254740993, 'Soup', 'Lunch', 'Pat', 'Too salty',
-       now() - interval '1 day', now(), '${NO_EMAIL}', null, null, null, null, null),
+       now() - interval '1 day', now(), '${NO_EMAIL}', null, null, null, null, null, null),
       (8, '${SHARE1}', '${WS1}', null, null, null, null, 'Love it',
-       now() - interval '1 hour', null, null, null, null, null, null, null),
+       now() - interval '1 hour', null, null, null, null, null, null, null, null),
       (9, '${SHARE1}', '${WS1}', null, null, 'Lunch', null, 'Drop it from these',
        now() - interval '30 minutes', null, null, 'modifier', '{5,6}', '{Sauce,Cheese}', 'Used by Soup',
-       '{${SHARE1}/abc.png}');
+       '{${SHARE1}/abc.png}', 'kiosk');
     insert into supabase_export.share_feedback_images values
       ('${SHARE1}/abc.png', '${SHARE1}', now() - interval '31 minutes');
   `);
@@ -109,6 +109,7 @@ test('import carries share links and feedback over', async () => {
     [9, 'modifier', '{5,6}', ['Sauce', 'Cheese']],
   ], 'older rows without targets are derived from item_id');
   assert.equal(targets[2].context, 'Used by Soup');
+  assert.deepEqual((await all('select source from share_feedback order by id')).map((f) => f.source), [null, null, 'kiosk']);
   const key = `ops-menu-manager/feedback/${SHARE1}/abc.png`;
   assert.deepEqual(targets[2].image_keys, [key], 'Supabase Storage keys gain the S3 prefix');
   assert.deepEqual(await all('select key, share_id from share_feedback_images'), [{ key, share_id: SHARE1 }]);
@@ -374,6 +375,18 @@ test('shares: notes on categories, modifiers, options and several items at once'
   await add('Max targets', { kind: 'item', ids: Array.from({ length: 100 }, (_, i) => i + 1), labels: [] });
 });
 
+test('shares: a note records the screen it came from', async () => {
+  const { token, id } = await one('select * from create_workspace_share($1, $2)', [ADMIN, WS2]);
+  const add = (note, source) =>
+    db.query(`select add_share_feedback($1, null, null, null, null, $2, p_source => $3)`, [token, note, source]);
+  for (const s of ['pos', 'kiosk', 'both', null]) await add(`from ${s}`, s);
+  await assert.rejects(add('x', 'web'), (e) => e.code === '22023');
+  await db.query(`select add_share_feedback($1, null, null, null, null, 'old client', 'general', null, null, null, null)`, [token]);
+  const notes = (await all('select * from list_share_feedback($1, $2)', [ADMIN, WS2])).filter((n) => n.share_id === id);
+  assert.deepEqual(Object.fromEntries(notes.map((n) => [n.note, n.source])),
+    { 'from pos': 'pos', 'from kiosk': 'kiosk', 'from both': 'both', 'from null': null, 'old client': null });
+});
+
 test('shares: feedback images are recorded per share, capped and only attachable to their share', async () => {
   const a = await one('select * from create_workspace_share($1, $2)', [ADMIN, WS2]);
   const b = await one('select * from create_workspace_share($1, $2)', [ADMIN, WS2]);
@@ -430,7 +443,7 @@ test('schema.sql re-runs on a database with data, and upgrades notes written bef
   await old.exec(`
     drop table share_feedback_images;
     alter table share_feedback drop column target_kind, drop column target_ids, drop column target_labels,
-      drop column context, drop column image_keys;
+      drop column context, drop column image_keys, drop column source;
     insert into users (id, email) values ('${ADMIN}', 'a@aioapp.com');
     insert into workspaces (id, name) values ('${WS1}', 'W');
     insert into workspace_shares (id, token, workspace_id, workspace_name, snapshot, schema_version)

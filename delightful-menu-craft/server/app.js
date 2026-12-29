@@ -127,11 +127,11 @@ function createApp({ pool, auth, uploads, distDir, env = process.env, shareRateL
   app.post('/api/share/:token/feedback', sharePostLimit, shareToken, feedbackBody, async (req, res) => {
     const {
       itemId = null, itemName = null, menuName = null, clientName = null, note,
-      targetKind = null, targetIds = null, targetLabels = null, context = null, imageKeys = null,
+      targetKind = null, targetIds = null, targetLabels = null, context = null, imageKeys = null, source = null,
     } = req.body || {};
     if (!(itemId === null || isInt(itemId))) return badRequest(res, 'itemId must be an integer or null');
-    if (![itemName, menuName, clientName, targetKind, context].every(strOrNull)) {
-      return badRequest(res, 'itemName, menuName, clientName, targetKind and context must be strings or null');
+    if (![itemName, menuName, clientName, targetKind, context, source].every(strOrNull)) {
+      return badRequest(res, 'itemName, menuName, clientName, targetKind, context and source must be strings or null');
     }
     if (!arrOrNull(targetIds, isInt, 100)) return badRequest(res, 'targetIds must be at most 100 integers');
     if (!arrOrNull(targetLabels, isStr, 100)) return badRequest(res, 'targetLabels must be at most 100 strings');
@@ -139,9 +139,9 @@ function createApp({ pool, auth, uploads, distDir, env = process.env, shareRateL
     if (typeof note !== 'string') return badRequest(res, 'note is required');
     // Kind, target and image rules (including "each image belongs to this share") are in SQL.
     await pool.query(
-      'select public.add_share_feedback($1, $2, $3, $4, $5, $6, $7, $8::bigint[], $9::text[], $10, $11::text[])',
+      'select public.add_share_feedback($1, $2, $3, $4, $5, $6, $7, $8::bigint[], $9::text[], $10, $11::text[], $12)',
       [req.params.token, itemId, itemName, menuName, clientName, note,
-        targetKind, targetIds, targetLabels, context, imageKeys]);
+        targetKind, targetIds, targetLabels, context, imageKeys, source]);
     res.status(204).end();
   });
 
