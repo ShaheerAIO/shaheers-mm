@@ -11,9 +11,9 @@
  *   Left / Whole / Right icons; tapping a side puts the topping on that side. Tapping any side of a
  *   topping that is already on the pizza does nothing (`selectedModifiers.contains → return`): the
  *   guest taps "Remove" (`:382`, `:603`) and picks again.
- * - `:355`, `:366`, `:380` — the group stops taking toppings once it holds max(minSelector, 1)
- *   of them (`isAdded = size >= (minSelector ?: 1)`), and `:678` never past maxSelector. Each
- *   topping counts once, whatever its side. Nested rows use the same gate (`:398`, `:467`).
+ * - `:678` — the group takes toppings up to maxSelector. Each topping counts once, whatever its
+ *   side, so "1 to 2 sauces" can be a different sauce on each half. The source we have also locks
+ *   the group at minSelector (`:355`, `:366`, `:380`); the live platforms don't, so neither do we.
  * - `viewmodels/CartViewModel.kt:290` — a default-selected topping starts on the whole pizza.
  * - Price: `utils/Constants.kt:366` (calculateModifierPrice) and `ui/main/ModifierViewActivity.kt:967`
  *   add each topping's option price whatever its side — there is no half price.
@@ -46,14 +46,9 @@ export function isPizzaGroup(mod: { pizzaSelection: boolean }, isRoot: boolean):
   return isRoot && mod.pizzaSelection === true;
 }
 
-/**
- * How many toppings the group takes before the kiosk stops accepting more: max(minSelector, 1),
- * never above maxSelector (no max / 0 = no cap from maxSelector).
- */
-export function pizzaToppingLimit(mod: { minSelector: number; maxSelector: number; noMaxSelection: boolean }): number {
-  const lock = Math.max(mod.minSelector, 1);
-  const max = mod.noMaxSelection || mod.maxSelector <= 0 ? Number.POSITIVE_INFINITY : mod.maxSelector;
-  return Math.min(lock, max);
+/** How many toppings the group takes: maxSelector (no max / 0 = no cap). */
+export function pizzaToppingLimit(mod: { maxSelector: number; noMaxSelection: boolean }): number {
+  return mod.noMaxSelection || mod.maxSelector <= 0 ? Number.POSITIVE_INFINITY : mod.maxSelector;
 }
 
 /**

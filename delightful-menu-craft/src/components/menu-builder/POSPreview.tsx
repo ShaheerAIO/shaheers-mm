@@ -39,6 +39,7 @@ interface TicketLine {
   qty: number;
   /** modifierId -> selected optionIds */
   selectedOptions: Record<number, number[]>;
+  specialRequest?: string;
 }
 
 type PosMode = 'qsr' | 'tsr';
@@ -113,6 +114,7 @@ export function POSPreview() {
     item: Item,
     selectedOptions: Record<number, number[]> = {},
     qty = 1,
+    specialRequest = '',
   ) => {
     setTicketLines((prev) => [
       ...prev,
@@ -121,6 +123,7 @@ export function POSPreview() {
         item,
         qty,
         selectedOptions,
+        specialRequest,
       },
     ]);
   };
@@ -352,6 +355,11 @@ export function POSPreview() {
                       <span className="text-right tabular-nums">${(unitPrice * line.qty).toFixed(2)}</span>
                     </div>
                     <TicketLineOptions line={line} />
+                    {line.specialRequest && (
+                      <p className="mt-[2px] break-words pl-3 text-[11px] italic text-[hsl(var(--pos-text-muted))]">
+                        {line.specialRequest}
+                      </p>
+                    )}
                   </div>
                 );
               })
@@ -562,15 +570,18 @@ export function POSPreview() {
                   isEditing={editingLineId !== null}
                   initialSelectedOptions={qsrModifierInitialSelections}
                   initialQty={qsrModifierInitialQty}
+                  initialSpecialRequest={ticketLines.find((l) => l.lineId === editingLineId)?.specialRequest}
                   onTicketBlockChange={handleModifierTicketBlock}
-                  onDone={(item, opts, qty) => {
+                  onDone={(item, opts, qty, specialRequest) => {
                     if (editingLineId) {
                       setTicketLines((prev) =>
-                        prev.map((line) => (line.lineId === editingLineId ? { ...line, selectedOptions: opts, qty } : line)),
+                        prev.map((line) =>
+                          line.lineId === editingLineId ? { ...line, selectedOptions: opts, qty, specialRequest } : line,
+                        ),
                       );
                       setEditingLineId(null);
                     } else {
-                      addToTicket(item, opts, qty);
+                      addToTicket(item, opts, qty, specialRequest);
                     }
                     setQsrModifierItem(null);
                   }}
