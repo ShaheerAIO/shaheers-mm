@@ -320,9 +320,9 @@ describe('API against Postgres', { skip: !OWNER_URL && 'TEST_DATABASE_URL is not
 
   it('share create → public GET with no auth → feedback → revoke → 404', async () => {
     const id = ids.workspace;
-    const created = await app.call('POST', `/api/workspaces/${id}/shares`, { as: MEMBER });
+    const created = await app.call('POST', `/api/workspaces/${id}/shares`, { as: MEMBER, body: { showOptionalModifiers: true } });
     assert.equal(created.status, 201);
-    assert.deepEqual(Object.keys(created.json).sort(), ['created_at', 'expires_at', 'id', 'revoked_at', 'token', 'workspace_id', 'workspace_name']);
+    assert.deepEqual(Object.keys(created.json).sort(), ['created_at', 'expires_at', 'id', 'revoked_at', 'show_optional_modifiers', 'token', 'workspace_id', 'workspace_name']);
     assert.match(created.json.token, /^[A-Za-z0-9_-]{43}$/);
     const { token, id: shareId } = created.json;
     assert.equal((await app.call('POST', `/api/workspaces/${crypto.randomUUID()}/shares`, { as: MEMBER })).status, 404);
@@ -334,8 +334,10 @@ describe('API against Postgres', { skip: !OWNER_URL && 'TEST_DATABASE_URL is not
     const snap = await app.call('GET', `/api/share/${token}`);
     assert.equal(snap.status, 200);
     assert.equal(snap.headers.get('cache-control'), 'no-store');
-    assert.deepEqual(Object.keys(snap.json).sort(), ['expires_at', 'schema_version', 'snapshot', 'workspace_name']);
+    assert.deepEqual(Object.keys(snap.json).sort(), ['expires_at', 'schema_version', 'show_optional_modifiers', 'snapshot', 'workspace_name']);
     assert.equal(snap.json.workspace_name, 'Dinner');
+    assert.equal(snap.json.show_optional_modifiers, true);
+    assert.equal((await app.call('POST', `/api/workspaces/${id}/shares`, { as: MEMBER, body: { showOptionalModifiers: 'yes' } })).status, 400);
     assert.equal(snap.json.snapshot.blob.length, 200 * 1024);
 
     const fb = await app.call('POST', `/api/share/${token}/feedback`, {

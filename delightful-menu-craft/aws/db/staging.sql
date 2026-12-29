@@ -50,7 +50,8 @@ create table supabase_export.workspace_shares (
   created_by     uuid,
   created_at     timestamptz,
   expires_at     timestamptz,
-  revoked_at     timestamptz
+  revoked_at     timestamptz,
+  show_optional_modifiers boolean
 );
 
 create table supabase_export.share_feedback (

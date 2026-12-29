@@ -59,7 +59,7 @@ then call one function. Map SQLSTATE `42501` → 403, `22023` → 400, `P0002` �
 | `listProfiles` | `list_profiles()` |
 | `setUserRole` | `set_user_role(caller, user, role)` |
 | `removeUser` | `remove_user(caller, user)` |
-| `createShare` | `create_workspace_share(caller, workspace)` |
+| `createShare` | `create_workspace_share(caller, workspace, show_optional)` |
 | `listShares` | `list_workspace_shares(caller, workspace)` |
 | `revokeShare` | `revoke_workspace_share(caller, share)` |
 | `getSharedSnapshot` | `get_workspace_share(token)` — **no sign-in**; zero rows for an unknown, revoked or expired token |

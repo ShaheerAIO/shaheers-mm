@@ -49,7 +49,7 @@ before(async () => {
       (42, '${WS1}', 'Lunch', 'update', 6, '${GONE}',    'gone@aioapp.com',   '2025-04-01');
     insert into supabase_export.workspace_shares values
       ('${SHARE1}', 'imported-token', '${WS1}', 'Lunch then', '{"items":[0]}', 15, '${DUP_OLD}',
-       now() - interval '1 day', now() + interval '9 days', null);
+       now() - interval '1 day', now() + interval '9 days', null, true);
     insert into supabase_export.share_feedback values
       (7, '${SHARE1}', '${WS1}', 9007199254740993, 'Soup', 'Lunch', 'Pat', 'Too salty',
        now() - interval '1 day', now(), '${NO_EMAIL}', null, null, null, null, null, null),
@@ -115,6 +115,7 @@ test('import carries share links and feedback over', async () => {
   assert.deepEqual(await all('select key, share_id from share_feedback_images'), [{ key, share_id: SHARE1 }]);
 
   const snap = await one(`select * from get_workspace_share('imported-token')`);
+  assert.equal(snap.show_optional_modifiers, true);
   assert.equal(snap.workspace_name, 'Lunch then');
 
   const next = await one(`insert into share_feedback (share_id, workspace_id, note) values ($1, $2, 'probe') returning id`,
@@ -259,11 +260,15 @@ test('shares: create, list, read by token, revoke, expire', async () => {
   assert.equal(snap.workspace_name, ws.name);
   assert.equal(snap.schema_version, ws.schema_version);
 
-  const second = await one('select * from create_workspace_share($1, $2)', [ADMIN, WS1]);
+  assert.equal(snap.show_optional_modifiers, false, 'optional modifiers start hidden unless asked for');
+
+  const second = await one('select * from create_workspace_share($1, $2, true)', [ADMIN, WS1]);
+  assert.equal((await one('select * from get_workspace_share($1)', [second.token])).show_optional_modifiers, true);
   assert.notEqual(second.token, created.token);
   const list = await all('select * from list_workspace_shares($1, $2)', [ADMIN, WS1]);
   assert.deepEqual(list.slice(0, 2).map((s) => s.id), [second.id, created.id], 'newest first');
   assert.ok(list.every((s) => !('snapshot' in s)), 'list omits the snapshot blob');
+  assert.deepEqual(list.slice(0, 2).map((s) => s.show_optional_modifiers), [true, false]);
   assert.deepEqual(await all('select * from list_workspace_shares($1, $2)', [ADMIN, WS2]), []);
 
   await rejects('select * from create_workspace_share($1, $2)', [ADMIN, UNKNOWN], 'P0002');

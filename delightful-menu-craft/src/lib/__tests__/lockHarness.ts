@@ -110,7 +110,8 @@ export function pgBackend(db: PGlite, user: TestUser) {
     listProfiles: () => rows('select * from list_profiles()'),
     setUserRole: (u, role) => call('select set_user_role($1, $2, $3)', [user.id, u, role]),
     removeUser: (u) => call('select remove_user($1, $2)', [user.id, u]),
-    createShare: async (id) => (await rows<ShareRow>('select * from create_workspace_share($1, $2)', [user.id, id]))[0],
+    createShare: async (id, showOptional) =>
+      (await rows<ShareRow>('select * from create_workspace_share($1, $2, $3)', [user.id, id, showOptional]))[0],
     listShares: (id) => rows<ShareRow>('select * from list_workspace_shares($1, $2)', [user.id, id]),
     revokeShare: (id) => call('select revoke_workspace_share($1, $2)', [user.id, id]),
     getSharedSnapshot: async (token) =>

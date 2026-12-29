@@ -15,6 +15,8 @@ export interface WorkspaceShare {
   createdAt: string;
   expiresAt: string;
   revokedAt: string | null;
+  /** The link's kiosk preview starts with optional modifiers on the item page. */
+  showOptionalModifiers: boolean;
 }
 
 export interface ShareFeedback {
@@ -43,6 +45,7 @@ export interface SharedSnapshot {
   snapshot: unknown;
   schemaVersion: number;
   expiresAt: string;
+  showOptionalModifiers: boolean;
 }
 
 const toShare = (r: ShareRow): WorkspaceShare => ({
@@ -53,6 +56,7 @@ const toShare = (r: ShareRow): WorkspaceShare => ({
   createdAt: r.created_at,
   expiresAt: r.expires_at,
   revokedAt: r.revoked_at,
+  showOptionalModifiers: r.show_optional_modifiers,
 });
 
 const toFeedback = (r: ShareFeedbackRow): ShareFeedback => ({
@@ -79,8 +83,8 @@ export function shareUrl(token: string): string {
 }
 
 /** Snapshot the workspace's current saved data into a new 10-day link. */
-export async function createShare(workspaceId: string): Promise<WorkspaceShare> {
-  return toShare(await backend.createShare(workspaceId));
+export async function createShare(workspaceId: string, showOptionalModifiers: boolean): Promise<WorkspaceShare> {
+  return toShare(await backend.createShare(workspaceId, showOptionalModifiers));
 }
 
 export async function listShares(workspaceId: string): Promise<WorkspaceShare[]> {
@@ -100,6 +104,7 @@ export async function getSharedSnapshot(token: string): Promise<SharedSnapshot |
     snapshot: row.snapshot,
     schemaVersion: row.schema_version,
     expiresAt: row.expires_at,
+    showOptionalModifiers: row.show_optional_modifiers,
   };
 }
 

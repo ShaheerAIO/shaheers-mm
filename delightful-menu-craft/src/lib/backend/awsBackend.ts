@@ -203,7 +203,8 @@ export function createAwsBackend(): Backend {
     setUserRole: (userId, role) => api('PUT', `/profiles/${enc(userId)}/role`, { body: { role } }),
     removeUser: (userId) => api('DELETE', `/profiles/${enc(userId)}`),
 
-    createShare: (workspaceId) => api<ShareRow>('POST', `/workspaces/${enc(workspaceId)}/shares`),
+    createShare: (workspaceId, showOptionalModifiers) =>
+      api<ShareRow>('POST', `/workspaces/${enc(workspaceId)}/shares`, { body: { showOptionalModifiers } }),
     listShares: (workspaceId) => api<ShareRow[]>('GET', `/workspaces/${enc(workspaceId)}/shares`),
     revokeShare: (shareId) => api('POST', `/shares/${enc(shareId)}/revoke`),
     async getSharedSnapshot(token) {

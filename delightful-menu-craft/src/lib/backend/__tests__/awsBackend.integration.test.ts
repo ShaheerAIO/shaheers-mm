@@ -174,7 +174,7 @@ describe.skipIf(!OWNER_URL)('client ↔ server integration (real Postgres)', () 
     expect((await alice.getWorkspace(ws.id)).name).toBe('Renamed');
 
     // shares, signed out
-    const share = await alice.createShare(ws.id);
+    const share = await alice.createShare(ws.id, true);
     expect(share.id).toMatch(UUID);
     expect(typeof share.token).toBe('string');
     expect(share.workspace_id).toBe(ws.id);
@@ -188,6 +188,7 @@ describe.skipIf(!OWNER_URL)('client ↔ server integration (real Postgres)', () 
     const snap = await anonBackend.getSharedSnapshot(share.token);
     expect(snap?.snapshot).toEqual(data2);
     expect(snap?.workspace_name).toBe('Renamed');
+    expect(snap?.show_optional_modifiers).toBe(true);
     expect(typeof snap?.schema_version).toBe('number');
 
     await anonBackend.addShareFeedback(share.token, {

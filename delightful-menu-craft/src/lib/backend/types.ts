@@ -53,6 +53,8 @@ export interface ShareRow {
   created_at: string;
   expires_at: string;
   revoked_at: string | null;
+  /** The link's kiosk preview starts with optional modifiers on the item page. */
+  show_optional_modifiers: boolean;
 }
 
 /** What a link's holder sees: the frozen copy of the workspace. */
@@ -61,6 +63,7 @@ export interface SharedSnapshotRow {
   snapshot: unknown;
   schema_version: number;
   expires_at: string;
+  show_optional_modifiers: boolean;
 }
 
 /** What a feedback note is about. `general` has no target ids. */
@@ -172,7 +175,7 @@ export interface Backend {
   removeUser(userId: string): Promise<void>;
 
   /** Snapshots the workspace's current saved data into a new 10-day link. */
-  createShare(workspaceId: string): Promise<ShareRow>;
+  createShare(workspaceId: string, showOptionalModifiers: boolean): Promise<ShareRow>;
   /** Newest first. */
   listShares(workspaceId: string): Promise<ShareRow[]>;
   /** Idempotent. */

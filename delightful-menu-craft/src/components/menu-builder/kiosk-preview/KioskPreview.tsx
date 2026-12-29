@@ -47,7 +47,7 @@ const MIN_VISIBLE_H = 1024;
  * Kiosk preview: the menu as the Android kiosk shows it, so menu engineers and customers can
  * check items, categories, modifiers and prices. Local cart state, like POSPreview.
  */
-export function KioskPreview() {
+export function KioskPreview({ initialShowOptional = false }: { initialShowOptional?: boolean }) {
   const { menus, selectedMenuId, setSelectedMenu, isDataLoaded, modifierModifierOptions } = useMenuStore();
 
   const [cartLines, setCartLines] = useState<CartLine[]>([]);
@@ -59,7 +59,7 @@ export function KioskPreview() {
   const [reviewReturn, setReviewReturn] = useState<Screen>('menu');
   /** Bumps so a fresh item screen remounts with default selections. */
   const [newInstance, setNewInstance] = useState(0);
-  const [showOptional, setShowOptional] = useState(false);
+  const [showOptional, setShowOptional] = useState(initialShowOptional);
   const [filters, setFilters] = useState<KioskFilters>(NO_FILTERS);
   /** Bumps on "Start new order" so the menu goes back to the top. */
   const [orderKey, setOrderKey] = useState(0);

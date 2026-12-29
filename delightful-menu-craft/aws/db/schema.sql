@@ -573,6 +573,11 @@ create table if not exists public.workspace_shares (
 );
 create index if not exists workspace_shares_workspace_idx on public.workspace_shares (workspace_id);
 
+-- Whether the link's kiosk preview starts with optional modifiers listed on the
+-- item page. Added after launch; older links start with them hidden.
+alter table public.workspace_shares
+  add column if not exists show_optional_modifiers boolean not null default false;
+
 create table if not exists public.share_feedback (
   id           bigint generated always as identity primary key,
   share_id     uuid not null references public.workspace_shares(id) on delete cascade,
@@ -658,10 +663,14 @@ $$;
 -- server-side (not from the client) so the snapshot is exactly what's in the
 -- database. Token = 32 random bytes as base64url, no padding. The returned row
 -- omits the snapshot blob.
-create or replace function public.create_workspace_share(p_caller uuid, p_workspace uuid)
+drop function if exists public.create_workspace_share(uuid, uuid);  -- replaced by the version below
+create or replace function public.create_workspace_share(
+  p_caller uuid, p_workspace uuid, p_show_optional boolean default false
+)
 returns table (
   id uuid, token text, workspace_id uuid, workspace_name text,
-  created_at timestamptz, expires_at timestamptz, revoked_at timestamptz
+  created_at timestamptz, expires_at timestamptz, revoked_at timestamptz,
+  show_optional_modifiers boolean
 )
 language plpgsql
 security definer
@@ -675,24 +684,27 @@ begin
   end if;
 
   return query
-    insert into public.workspace_shares (token, workspace_id, workspace_name, snapshot, schema_version, created_by)
+    insert into public.workspace_shares (token, workspace_id, workspace_name, snapshot, schema_version, created_by, show_optional_modifiers)
     select
       -- base64 → base64url; translate() also drops any line breaks encode() adds.
       rtrim(translate(encode(gen_random_bytes(32), 'base64'), E'+/\n\r', '-_'), '='),
-      w.id, w.name, w.data, w.schema_version, p_caller
+      w.id, w.name, w.data, w.schema_version, p_caller, coalesce(p_show_optional, false)
       from public.workspaces w
      where w.id = p_workspace
     returning workspace_shares.id, workspace_shares.token, workspace_shares.workspace_id,
               workspace_shares.workspace_name, workspace_shares.created_at,
-              workspace_shares.expires_at, workspace_shares.revoked_at;
+              workspace_shares.expires_at, workspace_shares.revoked_at,
+              workspace_shares.show_optional_modifiers;
 end;
 $$;
 
 -- Team: a workspace's shares, newest first, without the snapshot blob.
+drop function if exists public.list_workspace_shares(uuid, uuid);  -- its result columns changed
 create or replace function public.list_workspace_shares(p_caller uuid, p_workspace uuid)
 returns table (
   id uuid, token text, workspace_id uuid, workspace_name text,
-  created_at timestamptz, expires_at timestamptz, revoked_at timestamptz
+  created_at timestamptz, expires_at timestamptz, revoked_at timestamptz,
+  show_optional_modifiers boolean
 )
 language plpgsql
 stable
@@ -703,7 +715,8 @@ as $$
 begin
   perform public.app_require_user(p_caller);
   return query
-    select s.id, s.token, s.workspace_id, s.workspace_name, s.created_at, s.expires_at, s.revoked_at
+    select s.id, s.token, s.workspace_id, s.workspace_name, s.created_at, s.expires_at, s.revoked_at,
+           s.show_optional_modifiers
       from public.workspace_shares s
      where s.workspace_id = p_workspace
      order by s.created_at desc;
@@ -728,14 +741,18 @@ $$;
 
 -- Client (no caller): fetch a snapshot by token. Zero rows for an unknown,
 -- revoked or expired token — the caller can't tell which, so it learns nothing.
+drop function if exists public.get_workspace_share(text);  -- its result columns changed
 create or replace function public.get_workspace_share(p_token text)
-returns table (workspace_name text, snapshot jsonb, schema_version int, expires_at timestamptz)
+returns table (
+  workspace_name text, snapshot jsonb, schema_version int, expires_at timestamptz,
+  show_optional_modifiers boolean
+)
 language sql
 stable
 security definer
 set search_path = public, pg_temp
 as $$
-  select s.workspace_name, s.snapshot, s.schema_version, s.expires_at
+  select s.workspace_name, s.snapshot, s.schema_version, s.expires_at, s.show_optional_modifiers
     from public.workspace_shares s
    where s.token = p_token
      and s.revoked_at is null
@@ -998,7 +1015,7 @@ grant execute on function
   public.list_profiles(),
   public.set_user_role(uuid, uuid, text),
   public.remove_user(uuid, uuid),
-  public.create_workspace_share(uuid, uuid),
+  public.create_workspace_share(uuid, uuid, boolean),
   public.list_workspace_shares(uuid, uuid),
   public.revoke_workspace_share(uuid, uuid),
   public.get_workspace_share(text),

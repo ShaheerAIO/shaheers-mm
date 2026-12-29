@@ -85,10 +85,11 @@ select setval(
 -- sent to clients keep working (until their original expiry) after cutover.
 insert into public.workspace_shares (
   id, token, workspace_id, workspace_name, snapshot, schema_version,
-  created_by, created_at, expires_at, revoked_at
+  created_by, created_at, expires_at, revoked_at, show_optional_modifiers
 )
 select s.id, s.token, s.workspace_id, s.workspace_name, s.snapshot, s.schema_version,
-       cb.new_id, s.created_at, s.expires_at, s.revoked_at
+       cb.new_id, s.created_at, s.expires_at, s.revoked_at,
+       coalesce(s.show_optional_modifiers, false)
   from supabase_export.workspace_shares s
   left join user_map cb on cb.old_id = s.created_by;
 

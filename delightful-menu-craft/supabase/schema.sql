@@ -294,6 +294,11 @@ create table if not exists public.workspace_shares (
 
 create index if not exists workspace_shares_workspace_idx on public.workspace_shares (workspace_id);
 
+-- Whether the link's kiosk preview starts with optional modifiers listed on the
+-- item page. Added after launch; older links start with them hidden.
+alter table public.workspace_shares
+  add column if not exists show_optional_modifiers boolean not null default false;
+
 create table if not exists public.share_feedback (
   id           bigint generated always as identity primary key,
   share_id     uuid not null references public.workspace_shares(id) on delete cascade,
@@ -407,7 +412,8 @@ revoke all on table public.share_feedback   from anon;
 -- Team: mint a share from the workspace's CURRENT saved data -----------------
 -- Copies `data` server-side (not from the client) so the snapshot is exactly
 -- what's in the database. Token = 32 random bytes as base64url, no padding.
-create or replace function public.create_workspace_share(p_workspace uuid)
+drop function if exists public.create_workspace_share(uuid);  -- replaced by the version below
+create or replace function public.create_workspace_share(p_workspace uuid, p_show_optional boolean default false)
 returns public.workspace_shares
 language plpgsql
 security definer
@@ -428,7 +434,7 @@ begin
     raise exception 'workspace not found';
   end if;
 
-  insert into public.workspace_shares (token, workspace_id, workspace_name, snapshot, schema_version, created_by)
+  insert into public.workspace_shares (token, workspace_id, workspace_name, snapshot, schema_version, created_by, show_optional_modifiers)
   values (
     -- base64 → base64url; translate() also drops any line breaks encode() adds.
     rtrim(translate(encode(extensions.gen_random_bytes(32), 'base64'), E'+/\n\r', '-_'), '='),
@@ -436,7 +442,8 @@ begin
     v_ws.name,
     v_ws.data,
     v_ws.schema_version,
-    auth.uid()
+    auth.uid(),
+    coalesce(p_show_optional, false)
   )
   returning * into v_share;
 
@@ -465,14 +472,18 @@ $$;
 -- Client: fetch a snapshot by token. Zero rows for an unknown, revoked or
 -- expired token — the caller can't tell which, so it learns nothing.
 -- (language sql: avoids plpgsql OUT-column/table-column name ambiguity.)
+drop function if exists public.get_workspace_share(text);  -- its result columns changed
 create or replace function public.get_workspace_share(p_token text)
-returns table (workspace_name text, snapshot jsonb, schema_version int, expires_at timestamptz)
+returns table (
+  workspace_name text, snapshot jsonb, schema_version int, expires_at timestamptz,
+  show_optional_modifiers boolean
+)
 language sql
 stable
 security definer
 set search_path = public
 as $$
-  select s.workspace_name, s.snapshot, s.schema_version, s.expires_at
+  select s.workspace_name, s.snapshot, s.schema_version, s.expires_at, s.show_optional_modifiers
     from public.workspace_shares s
    where s.token = p_token
      and s.revoked_at is null
@@ -674,14 +685,14 @@ create policy share_feedback_images_insert on storage.objects
 -- Function privileges: Postgres grants EXECUTE to PUBLIC by default and
 -- Supabase also grants it to anon/authenticated, so strip everything and grant
 -- back explicitly. Only the two token-gated RPCs are reachable by `anon`.
-revoke execute on function public.create_workspace_share(uuid) from public, anon, authenticated;
+revoke execute on function public.create_workspace_share(uuid, boolean) from public, anon, authenticated;
 revoke execute on function public.revoke_workspace_share(uuid) from public, anon, authenticated;
 revoke execute on function public.get_workspace_share(text)    from public, anon, authenticated;
 revoke execute on function public.add_share_feedback(text, bigint, text, text, text, text, text, bigint[], text[], text, text[], text) from public, anon, authenticated;
 revoke execute on function public.add_share_feedback_image(text, text) from public, anon, authenticated;
 revoke execute on function public.share_feedback_image_upload_allowed(text) from public, anon, authenticated;
 
-grant execute on function public.create_workspace_share(uuid) to authenticated;
+grant execute on function public.create_workspace_share(uuid, boolean) to authenticated;
 grant execute on function public.revoke_workspace_share(uuid) to authenticated;
 grant execute on function public.get_workspace_share(text)    to anon, authenticated;
 grant execute on function public.add_share_feedback(text, bigint, text, text, text, text, text, bigint[], text[], text, text[], text) to anon, authenticated;

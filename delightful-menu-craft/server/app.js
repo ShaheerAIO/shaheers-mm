@@ -114,7 +114,7 @@ function createApp({ pool, auth, uploads, distDir, env = process.env, shareRateL
 
   app.get('/api/share/:token', shareGetLimit, shareToken, async (req, res) => {
     const [row] = await rows(
-      'select workspace_name, snapshot, schema_version, expires_at from public.get_workspace_share($1)',
+      'select workspace_name, snapshot, schema_version, expires_at, show_optional_modifiers from public.get_workspace_share($1)',
       [req.params.token],
     );
     if (!row) return res.status(404).json({ error: 'This link has expired or is invalid.' });
@@ -279,8 +279,12 @@ function createApp({ pool, auth, uploads, distDir, env = process.env, shareRateL
   });
 
   // Client preview links (team side)
-  api.post('/workspaces/:id/shares', uuidParams('id'), async (req, res) => {
-    const [row] = await rows('select * from public.create_workspace_share($1, $2)', [req.user.id, req.params.id]);
+  api.post('/workspaces/:id/shares', uuidParams('id'), small, async (req, res) => {
+    const { showOptionalModifiers = false } = req.body ?? {};
+    if (typeof showOptionalModifiers !== 'boolean') return badRequest(res, 'showOptionalModifiers must be true or false');
+    const [row] = await rows('select * from public.create_workspace_share($1, $2, $3)', [
+      req.user.id, req.params.id, showOptionalModifiers,
+    ]);
     res.status(201).json(row);
   });
 

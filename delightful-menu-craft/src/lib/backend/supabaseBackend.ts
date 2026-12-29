@@ -15,7 +15,7 @@ import type {
 
 const META_COLS = 'id, name, version, updated_at, updated_by, created_by, locked_by, locked_by_email, locked_at';
 /** Share list columns — deliberately excludes the heavy `snapshot` blob. */
-const SHARE_COLS = 'id, token, workspace_id, workspace_name, created_at, expires_at, revoked_at';
+const SHARE_COLS = 'id, token, workspace_id, workspace_name, created_at, expires_at, revoked_at, show_optional_modifiers';
 const FEEDBACK_COLS =
   'id, share_id, workspace_id, item_id, item_name, menu_name, client_name, note, created_at, resolved_at, ' +
   'target_kind, target_ids, target_labels, context, image_keys, source';
@@ -245,11 +245,13 @@ export const supabaseBackend: Backend = {
   // Client preview links. `anon` has no table access to either share table
   // (see the "Client preview links" section of supabase/schema.sql); the
   // signed-out calls go through the token-checked RPCs.
-  async createShare(workspaceId) {
-    const { data, error } = await supabase.rpc('create_workspace_share', { p_workspace: workspaceId });
+  async createShare(workspaceId, showOptionalModifiers) {
+    const { data, error } = await supabase.rpc('create_workspace_share', {
+      p_workspace: workspaceId, p_show_optional: showOptionalModifiers,
+    });
     if (error) throw new Error(error.message);
-    const { id, token, workspace_id, workspace_name, created_at, expires_at, revoked_at } = data as ShareRow;
-    return { id, token, workspace_id, workspace_name, created_at, expires_at, revoked_at };
+    const { id, token, workspace_id, workspace_name, created_at, expires_at, revoked_at, show_optional_modifiers } = data as ShareRow;
+    return { id, token, workspace_id, workspace_name, created_at, expires_at, revoked_at, show_optional_modifiers };
   },
 
   async listShares(workspaceId) {
