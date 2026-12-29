@@ -237,7 +237,7 @@ export default function SharePreview() {
 
       <ShareFeedbackProvider value={contextValue}>
         <div className="relative flex-1 overflow-hidden">
-          <div className="absolute inset-0">{mode === 'pos' ? <POSPreview /> : <KioskPreview />}</div>
+          <div className="absolute inset-0">{mode === 'pos' ? <POSPreview /> : <KioskPreview initialShowOptional={shared?.showOptionalModifiers} />}</div>
         </div>
       </ShareFeedbackProvider>
 

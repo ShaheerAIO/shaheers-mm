@@ -20,6 +20,8 @@ export interface WorkspaceShare {
   createdAt: string;
   expiresAt: string;
   revokedAt: string | null;
+  /** The link's kiosk preview starts with optional modifiers on the item page. */
+  showOptionalModifiers: boolean;
 }
 
 export interface ShareFeedback {
@@ -48,6 +50,7 @@ export interface SharedSnapshot {
   snapshot: unknown;
   schemaVersion: number;
   expiresAt: string;
+  showOptionalModifiers: boolean;
 }
 
 interface ShareRow {
@@ -58,6 +61,7 @@ interface ShareRow {
   created_at: string;
   expires_at: string;
   revoked_at: string | null;
+  show_optional_modifiers: boolean;
 }
 
 interface FeedbackRow {
@@ -82,7 +86,7 @@ interface FeedbackRow {
 }
 
 /** Share list columns — deliberately excludes the heavy `snapshot` blob. */
-const SHARE_COLUMNS = 'id, token, workspace_id, workspace_name, created_at, expires_at, revoked_at';
+const SHARE_COLUMNS = 'id, token, workspace_id, workspace_name, created_at, expires_at, revoked_at, show_optional_modifiers';
 const FEEDBACK_COLUMNS =
   'id, share_id, workspace_id, item_id, item_name, menu_name, client_name, note, created_at, resolved_at, ' +
   'target_kind, target_ids, target_labels, context, image_keys, source';
@@ -101,6 +105,7 @@ const toShare = (r: ShareRow): WorkspaceShare => ({
   createdAt: r.created_at,
   expiresAt: r.expires_at,
   revokedAt: r.revoked_at,
+  showOptionalModifiers: r.show_optional_modifiers,
 });
 
 const toFeedback = (r: FeedbackRow): ShareFeedback => ({
@@ -127,8 +132,11 @@ export function shareUrl(token: string): string {
 }
 
 /** Snapshot the workspace's current saved data into a new 10-day link. */
-export async function createShare(workspaceId: string): Promise<WorkspaceShare> {
-  const { data, error } = await supabase.rpc('create_workspace_share', { p_workspace: workspaceId });
+export async function createShare(workspaceId: string, showOptionalModifiers: boolean): Promise<WorkspaceShare> {
+  const { data, error } = await supabase.rpc('create_workspace_share', {
+    p_workspace: workspaceId,
+    p_show_optional: showOptionalModifiers,
+  });
   if (error) throw new Error(error.message);
   return toShare(data as ShareRow);
 }
@@ -152,13 +160,14 @@ export async function revokeShare(shareId: string): Promise<void> {
 export async function getSharedSnapshot(token: string): Promise<SharedSnapshot | null> {
   const { data, error } = await supabase.rpc('get_workspace_share', { p_token: token });
   if (error) throw new Error(error.message);
-  const row = (data as { workspace_name: string; snapshot: unknown; schema_version: number; expires_at: string }[] | null)?.[0];
+  const row = (data as { workspace_name: string; snapshot: unknown; schema_version: number; expires_at: string; show_optional_modifiers: boolean }[] | null)?.[0];
   if (!row) return null;
   return {
     workspaceName: row.workspace_name,
     snapshot: row.snapshot,
     schemaVersion: row.schema_version,
     expiresAt: row.expires_at,
+    showOptionalModifiers: row.show_optional_modifiers,
   };
 }
 

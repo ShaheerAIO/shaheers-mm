@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Loader2, Copy, Link2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Switch } from '@/components/ui/switch';
 import { useWorkspaceSession, saveNow } from '@/lib/workspaceSync';
 import { createShare, listShares, revokeShare, shareUrl, type WorkspaceShare } from '@/lib/shares';
 
@@ -29,6 +30,7 @@ export function ShareLinkDialog({ open, onOpenChange }: { open: boolean; onOpenC
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [showOptional, setShowOptional] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!currentId) return;
@@ -59,7 +61,7 @@ export function ShareLinkDialog({ open, onOpenChange }: { open: boolean; onOpenC
           return;
         }
       }
-      const share = await createShare(currentId);
+      const share = await createShare(currentId, showOptional);
       await copy(share.token);
       await refresh();
     } catch (e) {
@@ -92,6 +94,14 @@ export function ShareLinkDialog({ open, onOpenChange }: { open: boolean; onOpenC
 
         {!currentId && <p className="text-[13px] text-ink-muted">Open a project to create a share link.</p>}
 
+        <label className="flex items-center justify-between gap-3 text-[13px] text-ink">
+          <span>
+            Show optional modifiers on kiosk item page
+            <span className="block text-[12px] text-ink-muted">How the link opens. The client can still switch it.</span>
+          </span>
+          <Switch checked={showOptional} onCheckedChange={setShowOptional} disabled={!currentId || generating} />
+        </label>
+
         <button
           onClick={generate}
           disabled={!currentId || generating}
@@ -112,7 +122,7 @@ export function ShareLinkDialog({ open, onOpenChange }: { open: boolean; onOpenC
                 <div key={s.id} className="flex items-center justify-between gap-2 rounded-[var(--aio-r-2)] border border-rule px-3 py-2">
                   <div className="min-w-0">
                     <div className="text-[13px] text-ink">Created {fmt(s.createdAt)}</div>
-                    <div className="text-[12px] text-ink-muted">{st.label}</div>
+                    <div className="text-[12px] text-ink-muted">{st.label}{s.showOptionalModifiers && ' · Optional modifiers shown'}</div>
                   </div>
                   {st.active && (
                     <div className="flex gap-1.5 shrink-0">
