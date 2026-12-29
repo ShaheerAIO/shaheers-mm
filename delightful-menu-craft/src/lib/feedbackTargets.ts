@@ -87,7 +87,7 @@ export function targetTitle(kind: FeedbackTargetKind, labels: string[]): string 
 
 const count = (n: number, kind: FeedbackTargetKind) => `${n} ${KIND_NOUN[kind][n === 1 ? 0 : 1]}`;
 
-const csvIds = (csv: string | undefined) =>
+export const csvIds = (csv: string | undefined) =>
   (csv ?? '')
     .split(',')
     .map((s) => s.trim())

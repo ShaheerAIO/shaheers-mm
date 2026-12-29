@@ -8,10 +8,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import type { Item } from '@/types/menu';
 import type { PizzaSelections } from '@/lib/pizza';
 import { kioskUnitPrice } from './kioskTheme';
-import { KioskMenuScreen } from './KioskMenuScreen';
+import { KioskMenuScreen, NO_FILTERS, type KioskFilters } from './KioskMenuScreen';
 import { KioskCustomizeScreen } from './KioskCustomizeScreen';
 import { KioskCartScreen } from './KioskCartScreen';
 import { KioskCheckoutScreen, KioskConfirmationScreen } from './KioskCheckoutScreen';
@@ -25,6 +26,7 @@ export interface CartLine {
   selectedOptions: Record<number, number[]>;
   /** Pizza groups only: modifierId -> optionId -> side the topping is on. */
   pizzaSides?: PizzaSelections;
+  specialRequest?: string;
 }
 
 /**
@@ -57,6 +59,10 @@ export function KioskPreview() {
   const [reviewReturn, setReviewReturn] = useState<Screen>('menu');
   /** Bumps so a fresh item screen remounts with default selections. */
   const [newInstance, setNewInstance] = useState(0);
+  const [showOptional, setShowOptional] = useState(false);
+  const [filters, setFilters] = useState<KioskFilters>(NO_FILTERS);
+  /** Bumps on "Start new order" so the menu goes back to the top. */
+  const [orderKey, setOrderKey] = useState(0);
 
   // Size the device: one dp = min(width / 720, height / 1024) px; the frame is 720 dp wide and
   // up to 1280 dp tall.
@@ -82,16 +88,22 @@ export function KioskPreview() {
     lineHeight: 1.35,
   } as CSSProperties;
 
-  const addToCart = (item: Item, selectedOptions: Record<number, number[]>, qty: number, pizzaSides?: PizzaSelections) => {
+  const addToCart = (item: Item, selectedOptions: Record<number, number[]>, qty: number, pizzaSides?: PizzaSelections, specialRequest?: string) => {
     setCartLines((prev) => [
       ...prev,
-      { lineId: `${item.id}-${Date.now()}-${Math.random()}`, item, qty, selectedOptions, pizzaSides },
+      { lineId: `${item.id}-${Date.now()}-${Math.random()}`, item, qty, selectedOptions, pizzaSides, specialRequest },
     ]);
   };
   const removeFromCart = (lineId: string) => setCartLines((prev) => prev.filter((l) => l.lineId !== lineId));
   const changeQty = (lineId: string, qty: number) =>
     setCartLines((prev) => prev.map((l) => (l.lineId === lineId ? { ...l, qty } : l)));
   const clearCart = () => setCartLines([]);
+  const startNewOrder = () => {
+    clearCart();
+    setFilters(NO_FILTERS);
+    setOrderKey((n) => n + 1);
+    setScreen('menu');
+  };
 
   const subtotal = useMemo(
     () =>
@@ -152,14 +164,18 @@ export function KioskPreview() {
         initialSelectedOptions={editingLine?.selectedOptions}
         initialQty={editingLine?.qty}
         initialPizzaSides={editingLine?.pizzaSides}
+        initialSpecialRequest={editingLine?.specialRequest}
+        showOptional={showOptional}
         cartLineCount={cartLines.length}
-        onAddToCart={(item, opts, qty, pizzaSides) => {
+        onAddToCart={(item, opts, qty, pizzaSides, specialRequest) => {
           if (editingLineId) {
             setCartLines((prev) =>
-              prev.map((l) => (l.lineId === editingLineId ? { ...l, selectedOptions: opts, qty, pizzaSides } : l)),
+              prev.map((l) =>
+                l.lineId === editingLineId ? { ...l, selectedOptions: opts, qty, pizzaSides, specialRequest } : l,
+              ),
             );
           } else {
-            addToCart(item, opts, qty, pizzaSides);
+            addToCart(item, opts, qty, pizzaSides, specialRequest);
           }
           setScreen(itemReturn);
           setEditingLineId(null);
@@ -204,24 +220,21 @@ export function KioskPreview() {
   } else if (screen === 'confirmation') {
     content = (
       <KioskConfirmationScreen
-        onNewOrder={() => {
-          clearCart();
-          setScreen('menu');
-        }}
+        onNewOrder={startNewOrder}
       />
     );
   } else {
     content = (
       <KioskMenuScreen
+        key={orderKey}
         onSelectItem={openItem}
         cartLineCount={cartLines.length}
         subtotal={subtotal}
         onViewCart={() => setScreen('cart')}
         onCheckout={() => openReview('menu')}
-        onStartNewOrder={() => {
-          clearCart();
-          setScreen('menu');
-        }}
+        filters={filters}
+        onFiltersChange={setFilters}
+        onStartNewOrder={startNewOrder}
       />
     );
   }
@@ -232,7 +245,10 @@ export function KioskPreview() {
       <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800 bg-zinc-950 px-4 py-2">
         <Select
           value={selectedMenuId?.toString() ?? ''}
-          onValueChange={(v) => setSelectedMenu(v ? parseInt(v, 10) : null)}
+          onValueChange={(v) => {
+            setSelectedMenu(v ? parseInt(v, 10) : null);
+            setFilters(NO_FILTERS);
+          }}
         >
           <SelectTrigger className="h-9 w-[min(220px,50vw)] border-zinc-700 bg-zinc-900 text-sm text-zinc-100">
             <SelectValue placeholder="Menu" />
@@ -245,6 +261,10 @@ export function KioskPreview() {
             ))}
           </SelectContent>
         </Select>
+        <label className="ml-auto flex cursor-pointer items-center gap-2 text-sm text-zinc-100">
+          Show optional modifiers on item page
+          <Switch checked={showOptional} onCheckedChange={setShowOptional} className="data-[state=unchecked]:bg-zinc-600" />
+        </label>
       </div>
 
       {/* Portrait kiosk screen, sized in the device's dp */}

@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect } from 'react';
 import { useMenuStore } from '@/store/menuStore';
 import { cn } from '@/lib/utils';
 import { CircleSlash, Info, Minus, Plus } from 'lucide-react';
-import { ModifierNoteBadge, OptionNoteBadge } from '@/contexts/ShareFeedbackContext';
+import { ModifierNoteBadge, OptionNoteBadge, useShareFeedback } from '@/contexts/ShareFeedbackContext';
 import type {
   Item,
   Modifier,
@@ -15,8 +15,10 @@ import {
   POS_SELECTED,
   QSR_MOD_MULTI_TILE,
   QSR_MOD_TILE,
+  QSR_SHARE_TILE,
   TSR_GRID,
   TSR_MOD_GROUP_TILE,
+  TSR_SHARE_TILE,
   TSR_TILE,
   posColor,
   posLighten,
@@ -195,11 +197,12 @@ export function buildInitialModifierState(
 interface ModifierPanelProps {
   item: Item;
   categoryColor: string;
-  onDone: (item: Item, selectedOptions: Record<number, number[]>, qty: number) => void;
+  onDone: (item: Item, selectedOptions: Record<number, number[]>, qty: number, specialRequest: string) => void;
   onCancel: () => void;
   /** When reopening a ticket line (QSR), pass saved selections so required mods stay satisfied. */
   initialSelectedOptions?: Record<number, number[]>;
   initialQty?: number;
+  initialSpecialRequest?: string;
   /** When true, POS ticket overlay should dim (same condition as Done disabled: !canPressDone). */
   onTicketBlockChange?: (blocked: boolean) => void;
   /** QSR: stacked group rows (`qsr_modifier_layout.xml`). TSR: group tile grid (`TsrModifierGroupAdapter.kt`). */
@@ -207,6 +210,9 @@ interface ModifierPanelProps {
   /** Reopened ticket line: the POS labels Cancel "Remove". */
   isEditing?: boolean;
 }
+
+/** Both the POS and the kiosk cap a special request at 50 characters. */
+export const SPECIAL_REQUEST_MAX = 50;
 
 type OptionEntry = {
   modifierOptionId: number;
@@ -223,6 +229,7 @@ export function ModifierPanel({
   onCancel,
   initialSelectedOptions,
   initialQty,
+  initialSpecialRequest = '',
   onTicketBlockChange,
   variant = 'qsr',
   isEditing = false,
@@ -259,6 +266,7 @@ export function ModifierPanel({
   const [selectedOptions, setSelectedOptions] = useState(() => initialBundle.selectedOptions);
 
   const [qty, setQty] = useState(() => initialQty ?? 1);
+  const [specialRequest, setSpecialRequest] = useState(initialSpecialRequest);
 
   // Size gating: find any size modifier; toppings are locked until size is chosen
   const sizeModifier = attachedModifiers.find((m) => m.isSizeModifier) ?? null;
@@ -470,6 +478,8 @@ export function ModifierPanel({
 
 
   const isTsr = variant === 'tsr';
+  /** On the client share page tiles make room for the feedback badge. */
+  const shareTile = useShareFeedback() !== null && (isTsr ? TSR_SHARE_TILE : QSR_SHARE_TILE);
   const color = posColor(categoryColor);
   /** TSR: which top-level group is open below the group grid (the first one to start). */
   const [openRootId, setOpenRootId] = useState<number | null>(() => attachedModifiers[0]?.id ?? null);
@@ -535,6 +545,7 @@ export function ModifierPanel({
           : isTsr
             ? 'bg-[hsl(var(--pos-surface))] text-white'
             : 'text-white',
+      shareTile,
     );
     const label = (
       <>
@@ -544,7 +555,7 @@ export function ModifierPanel({
           </span>
         )}
         <span className={cn('line-clamp-2 leading-[1.2]', isTsr ? 'text-[13px]' : 'text-[12px]')}>{name}</span>
-        {option && <OptionNoteBadge option={option} modifier={mod} className="absolute bottom-1 left-1" />}
+        {option && <OptionNoteBadge option={option} modifier={mod} className="absolute left-1 top-1" />}
       </>
     );
 
@@ -600,6 +611,7 @@ export function ModifierPanel({
         'relative box-border flex shrink-0 items-center overflow-hidden rounded-[5px] px-[6px] text-left',
         isTsr ? `${TSR_TILE} border-l-[10px]` : QSR_MOD_TILE,
         isOpen ? POS_SELECTED : isTsr ? 'bg-[hsl(var(--pos-surface))] text-white' : 'text-white',
+        shareTile,
       )}
       style={
         isTsr
@@ -683,8 +695,23 @@ export function ModifierPanel({
     !canPressDone && 'cursor-not-allowed opacity-50',
   );
   const pressDone = () => {
-    if (canPressDone) onDone(item, selectedOptions, qty);
+    if (canPressDone) onDone(item, selectedOptions, qty, specialRequest.trim());
   };
+
+  /** After the last modifier. The POS takes the same text in a popup (`layout_special_request_popup.xml`). */
+  const specialRequestBox = item.isSpecialRequest && (
+    <label className="mt-[12px] block max-w-[520px]">
+      <span className="text-[12px] font-medium text-white">Special Request</span>
+      <textarea
+        value={specialRequest}
+        onChange={(e) => setSpecialRequest(e.target.value)}
+        maxLength={SPECIAL_REQUEST_MAX}
+        rows={2}
+        placeholder="Enter Special Request"
+        className="mt-[4px] block w-full resize-none rounded-[5px] border border-[hsl(var(--pos-divider))] bg-[hsl(var(--pos-surface))] px-[8px] py-[6px] text-[12px] text-white placeholder:text-[hsl(var(--pos-text-muted))] focus:border-[hsl(var(--pos-tertiary))] focus:outline-none"
+      />
+    </label>
+  );
 
   return (
     <div
@@ -783,6 +810,7 @@ export function ModifierPanel({
                           satisfied && 'shadow-[inset_0_0_0_2px_hsl(var(--pos-tertiary))]',
                         ),
                     isLocked(mod) && 'opacity-50',
+                    shareTile && 'pt-[25px]',
                   )}
                   style={{ borderLeftColor: color }}
                 >
@@ -806,6 +834,7 @@ export function ModifierPanel({
               </div>
             );
           })()}
+          {specialRequestBox}
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-[8px] pb-[8px]">
@@ -817,6 +846,7 @@ export function ModifierPanel({
                   className={cn(
                     `relative ${QSR_MOD_TILE} box-border flex shrink-0 items-center overflow-hidden rounded-[5px] px-[6px] text-left text-[12px] leading-[1.2] text-black`,
                     isLocked(mod) && 'opacity-50',
+                    shareTile,
                   )}
                   style={{ backgroundColor: color }}
                 >
@@ -834,6 +864,7 @@ export function ModifierPanel({
               </div>
             ))}
           </div>
+          {specialRequestBox}
         </div>
       )}
     </div>

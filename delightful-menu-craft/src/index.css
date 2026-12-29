@@ -651,6 +651,21 @@
     border-radius: 3px;
   }
 
+  /* Kiosk preview category bar: always visible, even where the OS hides scrollbars.
+     Chrome ignores ::-webkit-scrollbar once scrollbar-width/-color is set, so those stay unset. */
+  .kiosk-scroll-x::-webkit-scrollbar {
+    height: 10px;
+  }
+
+  .kiosk-scroll-x::-webkit-scrollbar-track {
+    background: #e4e4e4;
+  }
+
+  .kiosk-scroll-x::-webkit-scrollbar-thumb {
+    background-color: #ed7c69;
+    border-radius: 5px;
+  }
+
   .dark .scrollbar-thin {
     scrollbar-color: hsl(0 0% 32%) transparent;
   }

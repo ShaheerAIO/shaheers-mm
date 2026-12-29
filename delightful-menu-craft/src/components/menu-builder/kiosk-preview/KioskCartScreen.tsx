@@ -75,7 +75,7 @@ export function KioskCartScreen({
         return `${n > 1 ? `${n}x ` : ''}${name}${price}`;
       });
     };
-    return roots
+    const groups = roots
       .map((root) => {
         const children = getChildModifiersForInit(root, modifiers);
         const nestedPizza = isPizzaGroup(root, true) && children.length > 0;
@@ -86,6 +86,9 @@ export function KioskCartScreen({
         return { name: root.modifierName, entries };
       })
       .filter((g) => g.entries.length > 0);
+    // CartAdapter.kt:573
+    if (line.specialRequest) groups.push({ name: 'Special Instructions', entries: [line.specialRequest] });
+    return groups;
   };
 
   return (
@@ -188,7 +191,7 @@ function CartRow({
         style={{ width: dp(85), height: dp(85), marginLeft: dp(4), borderRadius: dp(10) }}
         aria-label={`Edit ${item.itemName}`}
       >
-        <KImage src={item.kioskItemImage} alt={item.itemName} fit="cover" style={{ width: '100%', height: '100%' }} iconSize={24} />
+        <KImage src={item.kioskItemImage} alt={item.itemName} fit="cover" style={{ width: '100%', height: '100%' }} />
         <span
           className="absolute inset-x-0 bottom-0 text-center"
           style={{ background: 'rgba(255,255,255,0.85)', color: K.primary, borderRadius: `0 0 ${dp(8)} ${dp(8)}` }}

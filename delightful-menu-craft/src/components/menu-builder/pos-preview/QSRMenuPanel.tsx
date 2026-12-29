@@ -3,7 +3,7 @@ import { CircleSlash } from 'lucide-react';
 import { useMenuStore } from '@/store/menuStore';
 import { cn } from '@/lib/utils';
 import type { Item } from '@/types/menu';
-import { CategoryNoteBadge, ItemNoteBadge } from '@/contexts/ShareFeedbackContext';
+import { CategoryNoteBadge, ItemNoteBadge, useShareFeedback } from '@/contexts/ShareFeedbackContext';
 import { POS_OUT_OF_STOCK, QSR_ITEM_TILE, posColor, posTint } from './posTileStyles';
 import { isAvailableOnChannelAt } from '@/lib/visibility';
 import { collectCategorySubtreeIds } from '@/lib/categoryTree';
@@ -23,6 +23,7 @@ const ITEMS_PER_COLUMN = 10;
  */
 export function QSRMenuPanel({ onAddToTicket, searchQuery = '' }: QSRMenuPanelProps) {
   const { categories, items, categoryItems, selectedMenuId } = useMenuStore();
+  const sharing = useShareFeedback() !== null;
 
   const rootCategories = useMemo(() => {
     if (!selectedMenuId) return [];
@@ -84,7 +85,10 @@ export function QSRMenuPanel({ onAddToTicket, searchQuery = '' }: QSRMenuPanelPr
           <div key={category.id} className="flex w-max shrink-0 flex-col">
             {/* Category header: solid category colour, black Poppins Medium 11sp, left-aligned (`item_category_qsr.xml`) */}
             <div
-              className="relative w-full min-w-[101px] truncate rounded-[5px] px-[6px] py-[6px] text-left text-[11px] font-medium leading-tight text-black"
+              className={cn(
+                'relative w-full min-w-[101px] truncate rounded-[5px] px-[6px] py-[6px] text-left text-[11px] font-medium leading-tight text-black',
+                sharing && 'pr-[28px]',
+              )}
               style={{ backgroundColor: color }}
             >
               {category.posDisplayName || category.categoryName}
@@ -109,6 +113,7 @@ export function QSRMenuPanel({ onAddToTicket, searchQuery = '' }: QSRMenuPanelPr
 
 function ItemTile({ item, color, onClick }: { item: Item; color: string; onClick: () => void }) {
   const isUnavailable = item.stockStatus !== 'inStock';
+  const sharing = useShareFeedback() !== null;
   return (
     <button
       type="button"
@@ -116,8 +121,10 @@ function ItemTile({ item, color, onClick }: { item: Item; color: string; onClick
       disabled={isUnavailable}
       className={cn(
         // 101×49dp, margins end 9 / top 3 / bottom 4, Poppins Regular 11sp up to 3 lines, top-left.
-        `relative ${QSR_ITEM_TILE} mb-[4px] mr-[9px] mt-[3px] box-border flex shrink-0 items-start overflow-hidden rounded-[5px] px-[5px] pb-[3px] pt-[23px] text-left transition-transform active:scale-[0.96]`,
+        `relative ${QSR_ITEM_TILE} mb-[4px] mr-[9px] mt-[3px] box-border flex shrink-0 items-start overflow-hidden rounded-[5px] px-[5px] pb-[3px] pt-[3px] text-left transition-transform active:scale-[0.96]`,
         isUnavailable ? POS_OUT_OF_STOCK : 'text-white',
+        // Client share page: a taller tile with a clear top strip for the checkbox and badge.
+        sharing && 'h-[70px] pt-[25px]',
       )}
       style={isUnavailable ? undefined : { backgroundColor: posTint(color, 30) }}
     >

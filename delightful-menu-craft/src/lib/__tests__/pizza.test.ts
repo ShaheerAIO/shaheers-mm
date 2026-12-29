@@ -19,15 +19,20 @@ describe('isPizzaGroup', () => {
 });
 
 describe('pizzaToppingLimit', () => {
-  it('locks the group at max(minSelector, 1) toppings, as the kiosk does', () => {
-    expect(pizzaToppingLimit({ minSelector: 0, maxSelector: 5, noMaxSelection: false })).toBe(1);
-    expect(pizzaToppingLimit({ minSelector: 1, maxSelector: 5, noMaxSelection: false })).toBe(1);
-    expect(pizzaToppingLimit({ minSelector: 3, maxSelector: 5, noMaxSelection: false })).toBe(3);
-    expect(pizzaToppingLimit({ minSelector: 3, maxSelector: 0, noMaxSelection: true })).toBe(3);
+  it('takes toppings up to maxSelector, whatever the minimum', () => {
+    expect(pizzaToppingLimit({ maxSelector: 2, noMaxSelection: false })).toBe(2);
+    expect(pizzaToppingLimit({ maxSelector: 1, noMaxSelection: false })).toBe(1);
   });
 
-  it('never goes past maxSelector', () => {
-    expect(pizzaToppingLimit({ minSelector: 4, maxSelector: 2, noMaxSelection: false })).toBe(2);
+  it('has no cap without a maximum', () => {
+    expect(pizzaToppingLimit({ maxSelector: 3, noMaxSelection: true })).toBe(Infinity);
+    expect(pizzaToppingLimit({ maxSelector: 0, noMaxSelection: false })).toBe(Infinity);
+  });
+
+  it('lets a "1 to 2" sauce group put a different sauce on each half', () => {
+    const limit = pizzaToppingLimit({ maxSelector: 2, noMaxSelection: false });
+    const half = pickPizzaSide({}, 1, 'left', limit);
+    expect(pickPizzaSide(half, 2, 'right', limit)).toEqual({ 1: 'left', 2: 'right' });
   });
 });
 

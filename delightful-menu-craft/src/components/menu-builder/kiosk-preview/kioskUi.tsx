@@ -1,5 +1,4 @@
 import { useState, type CSSProperties, type ReactNode } from 'react';
-import { ImageOff } from 'lucide-react';
 import type { PizzaSide } from '@/lib/pizza';
 import { K, dp } from './kioskTheme';
 
@@ -175,28 +174,20 @@ export function PizzaIcon({ side, filled }: { side: PizzaSide; filled: boolean }
   );
 }
 
-/** Image with the kiosk's "not found" fallback (a plain tile — the kiosk ships a bitmap). */
+/** Menu image. The area stays empty when there is no image, or it fails to load. */
 export function KImage({
   src,
   alt,
   fit = 'cover',
   style,
-  iconSize = 32,
 }: {
   src?: string;
   alt: string;
   fit?: 'cover' | 'contain';
   style?: CSSProperties;
-  iconSize?: number;
 }) {
   const [failed, setFailed] = useState(false);
-  if (!src || failed) {
-    return (
-      <div className="flex items-center justify-center" style={{ background: '#EDEDED', color: '#C9C9C9', ...style }}>
-        <ImageOff style={{ width: dp(iconSize), height: dp(iconSize) }} />
-      </div>
-    );
-  }
+  if (!src || failed) return <div style={style} />;
   return (
     <img
       src={src}
@@ -204,5 +195,37 @@ export function KImage({
       onError={() => setFailed(true)}
       style={{ objectFit: fit, ...style }}
     />
+  );
+}
+
+/** Popup over the kiosk screen: dimmed backdrop, white card. Tapping the backdrop closes it. */
+export function KPopup({
+  label,
+  onClose,
+  children,
+  style,
+}: {
+  label: string;
+  onClose: () => void;
+  children: ReactNode;
+  style?: CSSProperties;
+}) {
+  return (
+    <div
+      className="absolute inset-0 z-20 flex items-center justify-center"
+      style={{ background: 'rgba(0,0,0,0.5)', padding: dp(40) }}
+      onClick={onClose}
+      onKeyDown={(e) => e.key === 'Escape' && onClose()}
+    >
+      <div
+        role="dialog"
+        aria-label={label}
+        className="flex max-h-full w-full flex-col overflow-hidden"
+        style={{ background: K.white, borderRadius: dp(20), padding: dp(30), ...style }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {children}
+      </div>
+    </div>
   );
 }

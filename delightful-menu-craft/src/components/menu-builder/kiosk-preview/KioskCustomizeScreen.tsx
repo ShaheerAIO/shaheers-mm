@@ -20,6 +20,7 @@ import {
   buildInitialModifierState,
   getChildModifiersForInit,
   filterRootItemModifiers,
+  SPECIAL_REQUEST_MAX,
 } from '../pos-preview/ModifierPanel';
 import { K, dp, footerButton, kioskMoney, kioskUnitPrice } from './kioskTheme';
 import { KButton, KFooter, KGoBack, KImage, KQtyButton, KSmallQty, PizzaIcon } from './kioskUi';
@@ -29,12 +30,16 @@ interface KioskCustomizeScreenProps {
   initialSelectedOptions?: Record<number, number[]>;
   initialQty?: number;
   initialPizzaSides?: PizzaSelections;
+  initialSpecialRequest?: string;
+  /** Preview setting: list optional groups on the item screen too, not only behind "Customize item". */
+  showOptional: boolean;
   cartLineCount: number;
   onAddToCart: (
     item: Item,
     selectedOptions: Record<number, number[]>,
     qty: number,
     pizzaSides: PizzaSelections,
+    specialRequest: string,
   ) => void;
   onViewCart: () => void;
   onBack: () => void;
@@ -57,7 +62,7 @@ const isRequiredGroup = (mod: Modifier) => getEffectiveModType(mod) === 'Require
 /**
  * Kiosk item screen (`ui/main/ModifierViewActivity.kt`, `res/layout/activity_modifier_view.xml`):
  * image, name, description, price, "Customize item", quantity, and the item's REQUIRED modifier
- * groups (`:893-905`). Optional groups live behind "Customize item"
+ * groups (`:893-905`), plus the optional ones when `showOptional` is on. Optional groups live behind "Customize item"
  * (`ItemCustomizeActivity.kt`): Required / Optional / Add ons / Request tabs, then one tab per
  * group. Group rows, option rows and pizza rows follow `adapters/modifier/ModifierGroupAdapter.kt`
  * and `ModifiersAdapter.kt`; prices add up as in `ModifierViewActivity.kt:967`.
@@ -67,6 +72,8 @@ export function KioskCustomizeScreen({
   initialSelectedOptions,
   initialQty,
   initialPizzaSides,
+  initialSpecialRequest = '',
+  showOptional,
   cartLineCount,
   onAddToCart,
   onViewCart,
@@ -143,6 +150,7 @@ export function KioskCustomizeScreen({
   const qtyMin = item.orderQuantityLimit && item.minLimit > 0 ? item.minLimit : 1;
   const qtyMax = item.noMaxLimit || !item.orderQuantityLimit || item.maxLimit <= 0 ? NO_CAP : item.maxLimit;
   const [qty, setQty] = useState(() => initialQty ?? 1);
+  const [specialRequest, setSpecialRequest] = useState(initialSpecialRequest);
 
   const [view, setView] = useState<'detail' | 'customize'>('detail');
   const [customizeTab, setCustomizeTab] = useState(0);
@@ -251,7 +259,7 @@ export function KioskCustomizeScreen({
       }
       return;
     }
-    onAddToCart(item, selectedOptions, qty, pizzaSides);
+    onAddToCart(item, selectedOptions, qty, pizzaSides, specialRequest.trim());
   };
 
   /** Opening tab (`ItemCustomizeActivity.kt:145-157`). */
@@ -271,6 +279,7 @@ export function KioskCustomizeScreen({
     setPizzaSides({});
     setExpanded(new Set());
     setPendingSide({});
+    setSpecialRequest('');
     setQty(1);
   };
 
@@ -581,6 +590,34 @@ export function KioskCustomizeScreen({
     );
   };
 
+  /** Special instructions (`fragment_special_request.xml`). */
+  const specialRequestBox = (
+    <label className="block" style={{ padding: `${dp(20)} ${dp(28)}` }}>
+      <span className="flex items-end justify-between">
+        <span style={{ fontWeight: 500 }}>Special instructions</span>
+        <span className="tabular-nums" style={{ fontSize: dp(12) }}>
+          {specialRequest.length}/{SPECIAL_REQUEST_MAX}
+        </span>
+      </span>
+      <textarea
+        value={specialRequest}
+        onChange={(e) => setSpecialRequest(e.target.value)}
+        maxLength={SPECIAL_REQUEST_MAX}
+        placeholder="Extra charges may apply. We’ll try our best to honor your request but the order can be processed without it."
+        className="block w-full resize-none focus:outline-none"
+        style={{
+          marginTop: dp(12),
+          height: dp(120),
+          padding: dp(12),
+          fontSize: dp(14),
+          background: K.white,
+          borderRadius: dp(8),
+          border: `${dp(1)} solid ${K.disabledEdge}`,
+        }}
+      />
+    </label>
+  );
+
   // ── Footer ──
   const footer = (
     <KFooter
@@ -612,7 +649,7 @@ export function KioskCustomizeScreen({
         <KGoBack onClick={() => setView('detail')} />
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="flex items-center" style={{ margin: `${dp(10)} ${dp(29)} 0 ${dp(17)}`, gap: dp(10) }}>
-            <KImage src={item.kioskItemImage} alt={item.itemName} fit="contain" style={{ width: dp(80), height: dp(80) }} iconSize={24} />
+            <KImage src={item.kioskItemImage} alt={item.itemName} fit="contain" style={{ width: dp(80), height: dp(80) }} />
             <div className="min-w-0 flex-1" style={{ margin: `0 ${dp(10)}` }}>
               <div style={{ fontSize: dp(20), fontWeight: 500 }}>Customize</div>
               <div className="truncate" style={{ fontSize: dp(18), marginTop: dp(5) }}>
@@ -650,9 +687,11 @@ export function KioskCustomizeScreen({
           </div>
 
           <div style={{ margin: `${dp(30)} ${dp(25)} 0` }}>
-            {customizeTab >= 2 ? (
+            {customizeTab === 3 ? (
+              specialRequestBox
+            ) : customizeTab === 2 ? (
               <p className="text-center" style={{ color: K.grey, padding: dp(40) }}>
-                {customizeTab === 2 ? 'Add-on items' : 'Special requests'} aren’t shown in this preview.
+                Add-on items aren’t shown in this preview.
               </p>
             ) : groups.length === 0 ? null : (
               <>
@@ -693,6 +732,7 @@ export function KioskCustomizeScreen({
   }
 
   // ── Item screen (ModifierViewActivity) ──
+  const detailGroups = showOptional ? [...requiredGroups, ...optionalGroups] : requiredGroups;
   const canCustomize =
     attachedModifiers.length > 0 || item.isSpecialRequest || !!item.addonIds?.trim();
   const idList = (s: string | undefined) =>
@@ -716,7 +756,7 @@ export function KioskCustomizeScreen({
         </div>
         {/* Image: 30–70% wide, 7–27% down the screen */}
         <div className="flex justify-center" style={{ paddingTop: dp(90) }}>
-          <KImage src={item.kioskItemImage} alt={item.itemName} fit="contain" style={{ width: dp(288), height: dp(256) }} iconSize={64} />
+          <KImage src={item.kioskItemImage} alt={item.itemName} fit="contain" style={{ width: dp(288), height: dp(256) }} />
         </div>
 
         <div className="flex items-end" style={{ margin: `${dp(12)} ${dp(29)} 0 ${dp(17)}` }}>
@@ -756,10 +796,11 @@ export function KioskCustomizeScreen({
           </div>
         )}
 
-        {requiredGroups.length > 0 && (
+        {(detailGroups.length > 0 || item.isSpecialRequest) && (
           <>
             <div style={{ height: dp(1), background: K.line, marginTop: dp(50) }} />
-            {requiredGroups.map(groupRow)}
+            {detailGroups.map(groupRow)}
+            {item.isSpecialRequest && specialRequestBox}
           </>
         )}
         <div style={{ height: dp(20) }} />

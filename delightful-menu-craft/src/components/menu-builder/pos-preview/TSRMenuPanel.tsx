@@ -1,15 +1,15 @@
 import { Fragment, useState, useMemo, useCallback } from 'react';
-import { CircleSlash, UtensilsCrossed } from 'lucide-react';
+import { CircleSlash } from 'lucide-react';
 import { useMenuStore } from '@/store/menuStore';
 import { cn } from '@/lib/utils';
 import type { Item } from '@/types/menu';
 import { ModifierPanel, itemHasPopupModifiers } from './ModifierPanel';
-import { POS_OUT_OF_STOCK, POS_SELECTED, TSR_GRID, TSR_TILE, posColor } from './posTileStyles';
+import { POS_OUT_OF_STOCK, POS_SELECTED, TSR_GRID, TSR_SHARE_TILE, TSR_TILE, posColor } from './posTileStyles';
 import { isAvailableOnChannelAt } from '@/lib/visibility';
-import { CategoryNoteBadge, ItemNoteBadge } from '@/contexts/ShareFeedbackContext';
+import { CategoryNoteBadge, ItemNoteBadge, useShareFeedback } from '@/contexts/ShareFeedbackContext';
 
 interface TSRMenuPanelProps {
-  onAddToTicket: (item: Item, selectedOptions: Record<number, number[]>, qty: number) => void;
+  onAddToTicket: (item: Item, selectedOptions: Record<number, number[]>, qty: number, specialRequest?: string) => void;
   onTicketBlockChange?: (blocked: boolean) => void;
   searchQuery?: string;
   /** When true, tiles carry the menu/category/item image. */
@@ -46,6 +46,7 @@ export function TSRMenuPanel({ onAddToTicket, onTicketBlockChange, searchQuery =
   /** Selected category ids from the root category down. */
   const [path, setPath] = useState<number[]>([]);
   const [activeItemId, setActiveItemId] = useState<number | null>(null);
+  const sharing = useShareFeedback() !== null;
 
   const rootCategories = useMemo(() => {
     if (!selectedMenuId) return [];
@@ -143,8 +144,8 @@ export function TSRMenuPanel({ onAddToTicket, onTicketBlockChange, searchQuery =
     setActiveItemId(item.id);
   };
 
-  const handleDone = (item: Item, opts: Record<number, number[]>, qty: number) => {
-    onAddToTicket(item, opts, qty);
+  const handleDone = (item: Item, opts: Record<number, number[]>, qty: number, specialRequest: string) => {
+    onAddToTicket(item, opts, qty, specialRequest);
     setActiveItemId(null);
   };
 
@@ -265,6 +266,7 @@ export function TSRMenuPanel({ onAddToTicket, onTicketBlockChange, searchQuery =
                   className={cn(
                     'relative flex w-full items-center gap-3 rounded-[5px] border-l-[10px] px-3 py-2 text-left',
                     unavailable ? POS_OUT_OF_STOCK : 'bg-[hsl(var(--pos-surface))] text-white',
+                    sharing && 'px-8',
                   )}
                   style={{ borderLeftColor: color }}
                 >
@@ -313,6 +315,7 @@ function NodeTile({
   onClick: () => void;
   badge?: JSX.Element;
 }) {
+  const sharing = useShareFeedback() !== null;
   return (
     <button
       type="button"
@@ -320,6 +323,7 @@ function NodeTile({
       className={cn(
         `relative ${TSR_TILE} box-border flex items-center gap-[6px] overflow-hidden rounded-[5px] px-[8px] text-left`,
         selected ? POS_SELECTED : 'text-black',
+        sharing && badge && TSR_SHARE_TILE,
       )}
       style={selected ? undefined : { backgroundColor: color }}
     >
@@ -343,6 +347,7 @@ function ItemTile({
   onPick: () => void;
 }) {
   const unavailable = item.stockStatus !== 'inStock';
+  const sharing = useShareFeedback() !== null;
   return (
     <button
       type="button"
@@ -351,6 +356,7 @@ function ItemTile({
       className={cn(
         `relative ${TSR_TILE} box-border flex items-center gap-[6px] overflow-hidden rounded-[5px] border-l-[10px] px-[8px] text-left`,
         unavailable ? POS_OUT_OF_STOCK : 'bg-[hsl(var(--pos-surface))] text-white',
+        sharing && TSR_SHARE_TILE,
       )}
       style={{ borderLeftColor: color }}
     >
@@ -364,18 +370,14 @@ function ItemTile({
   );
 }
 
-/** Image thumbnail with graceful fallback to a utensils icon. */
+/** Image thumbnail; the area stays empty when there is no image. */
 function Thumb({ image, name }: { image?: string; name: string }) {
   const [imgError, setImgError] = useState(false);
   const showImage = image && !imgError;
   return (
-    <div className="h-[44px] w-[44px] shrink-0 overflow-hidden rounded-[4px] bg-black/30">
-      {showImage ? (
+    <div className="h-[44px] w-[44px] shrink-0 overflow-hidden rounded-[4px]">
+      {showImage && (
         <img src={image} alt={name} className="h-full w-full object-cover" onError={() => setImgError(true)} />
-      ) : (
-        <div className="flex h-full w-full items-center justify-center text-[hsl(var(--pos-text-muted))]">
-          <UtensilsCrossed className="h-5 w-5" />
-        </div>
       )}
     </div>
   );

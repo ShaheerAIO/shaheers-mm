@@ -18,6 +18,13 @@ export const TSR_TILE = 'w-full max-w-[162px] h-[77px]';
 /** TSR modifier group tile: 162×100px (`TsrModifierGroupAdapter.kt:69-97`). */
 export const TSR_MOD_GROUP_TILE = 'w-full max-w-[162px] h-[100px]';
 
+/**
+ * Client share page only: tiles grow and keep a clear top strip for the feedback badge, so it
+ * never covers a name or the quantity buttons.
+ */
+export const QSR_SHARE_TILE = 'h-[86px] pt-[25px]';
+export const TSR_SHARE_TILE = 'h-[84px] pt-[25px]';
+
 /** TSR levels are 5-column grids (`TsrMenuManagerImpl.kt:48`). */
 export const TSR_GRID = 'grid grid-cols-[repeat(5,minmax(0,162px))] gap-x-[7px] gap-y-[10px]';
 
