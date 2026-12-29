@@ -322,7 +322,10 @@ alter table public.share_feedback
   add column if not exists target_ids    bigint[] not null default '{}',
   add column if not exists target_labels text[]   not null default '{}',
   add column if not exists context       text,
-  add column if not exists image_keys    text[]   not null default '{}';
+  add column if not exists image_keys    text[]   not null default '{}',
+  -- Preview screen the note came from; 'both' = a bulk request picked on both.
+  -- Null on notes left before this was recorded.
+  add column if not exists source        text;
 update public.share_feedback
    set target_kind   = case when item_id is null then 'general' else 'item' end,
        target_ids    = case when item_id is null then '{}'::bigint[] else array[item_id] end,
@@ -337,6 +340,12 @@ begin
                     and conname = 'share_feedback_target_kind_check') then
     alter table public.share_feedback add constraint share_feedback_target_kind_check
       check (target_kind in ('item', 'category', 'modifier', 'option', 'general'));
+  end if;
+  if not exists (select 1 from pg_constraint
+                  where conrelid = 'public.share_feedback'::regclass
+                    and conname = 'share_feedback_source_check') then
+    alter table public.share_feedback add constraint share_feedback_source_check
+      check (source in ('pos', 'kiosk', 'both'));
   end if;
 end;
 $$;
@@ -479,6 +488,7 @@ $$;
 -- general), which keeps six-argument callers working. Images: up to 5 paths,
 -- each one add_share_feedback_image recorded for this same share.
 drop function if exists public.add_share_feedback(text, bigint, text, text, text, text);
+drop function if exists public.add_share_feedback(text, bigint, text, text, text, text, text, bigint[], text[], text, text[]);
 create or replace function public.add_share_feedback(
   p_token         text,
   p_item_id       bigint,
@@ -490,7 +500,8 @@ create or replace function public.add_share_feedback(
   p_target_ids    bigint[] default null,
   p_target_labels text[]   default null,
   p_context       text     default null,
-  p_image_keys    text[]   default null
+  p_image_keys    text[]   default null,
+  p_source        text     default null
 )
 returns void
 language plpgsql
@@ -528,6 +539,9 @@ begin
   if v_kind not in ('item', 'category', 'modifier', 'option', 'general') then
     raise exception 'unknown target kind';
   end if;
+  if p_source not in ('pos', 'kiosk', 'both') then
+    raise exception 'unknown source';
+  end if;
   if array_position(v_ids, null) is not null or array_position(v_labels, null) is not null
      or array_position(v_images, null) is not null then
     raise exception 'targets and images cannot contain nulls';
@@ -563,7 +577,7 @@ begin
 
   insert into public.share_feedback (
     share_id, workspace_id, item_id, item_name, menu_name, client_name, note,
-    target_kind, target_ids, target_labels, context, image_keys
+    target_kind, target_ids, target_labels, context, image_keys, source
   )
   values (
     v_share.id,
@@ -577,7 +591,8 @@ begin
     v_ids,
     v_labels,
     nullif(left(btrim(p_context), 1000), ''),
-    v_images
+    v_images,
+    p_source
   );
 end;
 $$;
@@ -662,14 +677,14 @@ create policy share_feedback_images_insert on storage.objects
 revoke execute on function public.create_workspace_share(uuid) from public, anon, authenticated;
 revoke execute on function public.revoke_workspace_share(uuid) from public, anon, authenticated;
 revoke execute on function public.get_workspace_share(text)    from public, anon, authenticated;
-revoke execute on function public.add_share_feedback(text, bigint, text, text, text, text, text, bigint[], text[], text, text[]) from public, anon, authenticated;
+revoke execute on function public.add_share_feedback(text, bigint, text, text, text, text, text, bigint[], text[], text, text[], text) from public, anon, authenticated;
 revoke execute on function public.add_share_feedback_image(text, text) from public, anon, authenticated;
 revoke execute on function public.share_feedback_image_upload_allowed(text) from public, anon, authenticated;
 
 grant execute on function public.create_workspace_share(uuid) to authenticated;
 grant execute on function public.revoke_workspace_share(uuid) to authenticated;
 grant execute on function public.get_workspace_share(text)    to anon, authenticated;
-grant execute on function public.add_share_feedback(text, bigint, text, text, text, text, text, bigint[], text[], text, text[]) to anon, authenticated;
+grant execute on function public.add_share_feedback(text, bigint, text, text, text, text, text, bigint[], text[], text, text[], text) to anon, authenticated;
 grant execute on function public.add_share_feedback_image(text, text) to anon, authenticated;
 -- Evaluated inside the storage policy as the uploading role.
 grant execute on function public.share_feedback_image_upload_allowed(text) to anon, authenticated;

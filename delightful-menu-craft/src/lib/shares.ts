@@ -9,6 +9,9 @@ import { checkFeedbackImage } from '@/lib/feedbackImages';
 /** What a feedback note is about. `general` has no target ids. */
 export type FeedbackTargetKind = 'item' | 'category' | 'modifier' | 'option' | 'general';
 
+/** Preview screen a note came from; `both` = a bulk request picked on both. */
+export type FeedbackSource = 'pos' | 'kiosk' | 'both';
+
 export interface WorkspaceShare {
   id: string;
   token: string;
@@ -36,6 +39,8 @@ export interface ShareFeedback {
   /** Where the target sat when the note was left. */
   context: string | null;
   imageUrls: string[];
+  /** Null on notes left before the screen was recorded. */
+  source: FeedbackSource | null;
 }
 
 export interface SharedSnapshot {
@@ -73,13 +78,14 @@ interface FeedbackRow {
   /** Where the target sat at submit time (category, menu, items using it). */
   context: string | null;
   image_keys: string[];
+  source: FeedbackSource | null;
 }
 
 /** Share list columns — deliberately excludes the heavy `snapshot` blob. */
 const SHARE_COLUMNS = 'id, token, workspace_id, workspace_name, created_at, expires_at, revoked_at';
 const FEEDBACK_COLUMNS =
   'id, share_id, workspace_id, item_id, item_name, menu_name, client_name, note, created_at, resolved_at, ' +
-  'target_kind, target_ids, target_labels, context, image_keys';
+  'target_kind, target_ids, target_labels, context, image_keys, source';
 
 /** Storage bucket for client feedback images (see supabase/schema.sql). */
 const FEEDBACK_IMAGE_BUCKET = 'share-feedback';
@@ -113,6 +119,7 @@ const toFeedback = (r: FeedbackRow): ShareFeedback => ({
   targetLabels: r.target_labels,
   context: r.context,
   imageUrls: r.image_keys.map(feedbackImageUrl),
+  source: r.source,
 });
 
 export function shareUrl(token: string): string {
@@ -170,6 +177,7 @@ export async function addFeedback(
     clientName?: string;
     note: string;
     imageKeys?: string[];
+    source: FeedbackSource;
   },
 ): Promise<void> {
   const singleItem = f.kind === 'item' && f.ids.length === 1;
@@ -185,6 +193,7 @@ export async function addFeedback(
     p_target_labels: f.labels,
     p_context: f.context,
     p_image_keys: f.imageKeys ?? [],
+    p_source: f.source,
   });
   if (error) throw new Error(error.message);
 }
